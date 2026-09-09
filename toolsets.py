@@ -103,32 +103,28 @@ _HERMES_WEBHOOK_SAFE_TOOLS = [
 TOOLSETS = {
     # Basic toolsets - individual tool categories
     "web": {
-        "description": "Web research and content extraction tools",
+        "description": "Web search and extraction",
         "tools": ["web_search", "web_extract"],
         "includes": []  # No other toolsets included
     },
     
     "search": {
-        "description": "Web search only (no content extraction/scraping)",
+        "description": "Web search only",
         "tools": ["web_search"],
         "includes": []
     },
 
     
     "vision": {
-        "description": "Image analysis and vision tools",
+        "description": "Image analysis",
         "tools": ["vision_analyze"],
         "includes": []
     },
 
-    "video": {
-        "description": "Video analysis and understanding tools (opt-in, not in default toolset)",
-        "tools": ["video_analyze"],
-        "includes": []
-    },
+
     
     "image_gen": {
-        "description": "Creative generation tools (images)",
+        "description": "Image generation",
         "tools": ["image_generate"],
         "includes": []
     },
@@ -146,19 +142,19 @@ TOOLSETS = {
     },
 
     "terminal": {
-        "description": "Terminal/command execution and process management tools",
+        "description": "Commands and processes",
         "tools": ["terminal", "process"],
         "includes": []
     },
     
     "skills": {
-        "description": "Access, create, edit, and manage skill documents with specialized instructions and knowledge",
+        "description": "Manage skill documents",
         "tools": ["skills_list", "skill_view", "skill_manage"],
         "includes": []
     },
     
     "browser": {
-        "description": "Browser automation for web interaction (navigate, click, type, scroll, iframes, hold-click) with web search for finding URLs",
+        "description": "Browser automation and web search",
         "tools": [
             "browser_navigate", "browser_snapshot", "browser_click",
             "browser_type", "browser_scroll", "browser_back",
@@ -170,50 +166,46 @@ TOOLSETS = {
     },
     
     "cronjob": {
-        "description": "Cronjob management tool - create, list, update, pause, resume, remove, and trigger scheduled tasks",
+        "description": "Manage scheduled jobs",
         "tools": ["cronjob"],
         "includes": []
     },
     
 
     "file": {
-        "description": "File manipulation tools: read, write, patch (with fuzzy matching), and search (content + files)",
+        "description": "Read, write, patch and search files",
         "tools": ["read_file", "write_file", "patch", "search_files"],
         "includes": []
     },
     
     "tts": {
-        "description": "Text-to-speech: convert text to audio with Edge TTS (free), ElevenLabs, OpenAI, or xAI",
+        "description": "Text to speech",
         "tools": ["text_to_speech"],
         "includes": []
     },
     
     "todo": {
-        "description": "Task planning and tracking for multi-step work",
+        "description": "Plan and track tasks",
         "tools": ["todo"],
         "includes": []
     },
     
     "memory": {
-        "description": "Persistent memory across sessions (personal notes + user profile)",
+        "description": "Persistent memory and user profile",
         "tools": ["memory"],
         "includes": []
     },
 
-    "context_engine": {
-        "description": "Runtime tools exposed by the active context engine",
-        "tools": [],
-        "includes": []
-    },
+
     
     "session_search": {
-        "description": "Search and recall past conversations with summarization",
+        "description": "Search past conversations",
         "tools": ["session_search"],
         "includes": []
     },
 
     "project": {
-        "description": "Desktop Projects — create/switch named workspaces (GUI sessions only)",
+        "description": "Desktop project workspaces",
         "tools": ["project_list", "project_create", "project_switch"],
         "includes": []
     },
@@ -228,7 +220,7 @@ TOOLSETS = {
     # backend — so "was this process spawned by Electron?" is the wrong
     # question and silently strips these tools from every remote gateway.
     "desktop_ui": {
-        "description": "Desktop GUI affordances — in-app terminal/browser panes, pane focus, reactions (GUI sessions only)",
+        "description": "Desktop panes and reactions",
         "tools": [
             "read_terminal", "close_terminal",
             "open_preview", "read_preview",
@@ -240,19 +232,19 @@ TOOLSETS = {
     },
     
     "clarify": {
-        "description": "Ask the user clarifying questions (multiple-choice or open-ended)",
+        "description": "Ask clarifying questions",
         "tools": ["clarify"],
         "includes": []
     },
     
     "code_execution": {
-        "description": "Run Python scripts that call tools programmatically (reduces LLM round trips)",
+        "description": "Run Python tool workflows",
         "tools": ["execute_code"],
         "includes": []
     },
     
     "delegation": {
-        "description": "Spawn subagents with isolated context for complex subtasks",
+        "description": "Spawn isolated subagents",
         "tools": ["delegate_task"],
         "includes": []
     },
@@ -316,13 +308,13 @@ TOOLSETS = {
     # Scenario-specific toolsets
     
     "debugging": {
-        "description": "Debugging and troubleshooting toolkit",
+        "description": "Debugging tools",
         "tools": ["terminal", "process"],
         "includes": ["web", "file"]  # For searching error messages and solutions, and file operations
     },
     
     "safe": {
-        "description": "Safe toolkit without terminal access",
+        "description": "Safe tools without terminal",
         "tools": [],
         "includes": ["web", "vision", "image_gen"]
     },
@@ -337,7 +329,7 @@ TOOLSETS = {
     # in alongside this selection for a desktop-sourced session (see
     # tui_gateway/server.py::_load_enabled_toolsets).
     "coding": {
-        "description": "Coding-focused toolset: files, terminal, search, web docs, skills, todo, delegate, vision, browser",
+        "description": "Coding tools: files, terminal, web, skills and delegation",
         "tools": [
             "web_search", "web_extract",
             "terminal", "process",
@@ -370,7 +362,7 @@ TOOLSETS = {
     # ==========================================================================
 
     "hermes-acp": {
-        "description": "Editor integration (VS Code, Zed, JetBrains) — coding-focused tools without messaging, audio, or clarify UI",
+        "description": "Editor coding tools without messaging UI",
         "tools": [
             "web_search", "web_extract",
             "terminal", "process",
@@ -390,7 +382,7 @@ TOOLSETS = {
     },
 
     "hermes-api-server": {
-        "description": "OpenAI-compatible API server — full agent tools accessible via HTTP (no interactive UI tools like clarify or send_message)",
+        "description": "Full agent tools for an OpenAI-compatible API",
         "tools": [
             # Web
             "web_search", "web_extract",
@@ -423,7 +415,7 @@ TOOLSETS = {
     },
     
     "hermes-cli": {
-        "description": "Full interactive CLI toolset - all default tools plus cronjob management",
+        "description": "Full interactive CLI tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
@@ -440,13 +432,13 @@ TOOLSETS = {
     },
 
     "hermes-telegram": {
-        "description": "Telegram bot toolset - full access for personal use (terminal has safety checks)",
+        "description": "Telegram bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
     
     "hermes-discord": {
-        "description": "Discord bot toolset - full access (terminal has safety checks via dangerous command approval)",
+        "description": "Discord bot tools",
         "tools": _HERMES_CORE_TOOLS + [
             "discord",
             "discord_admin",
@@ -455,56 +447,56 @@ TOOLSETS = {
     },
     
     "hermes-whatsapp": {
-        "description": "WhatsApp bot toolset - similar to Telegram (personal messaging, more trusted)",
+        "description": "WhatsApp bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
     
     "hermes-slack": {
-        "description": "Slack bot toolset - full access for workspace use (terminal has safety checks)",
+        "description": "Slack bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
     
     "hermes-signal": {
-        "description": "Signal bot toolset - encrypted messaging platform (full access)",
+        "description": "Signal bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-bluebubbles": {
-        "description": "BlueBubbles iMessage bot toolset - Apple iMessage via local BlueBubbles server",
+        "description": "BlueBubbles iMessage bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
 
     "hermes-email": {
-        "description": "Email bot toolset - interact with Hermes via email (IMAP/SMTP)",
+        "description": "Email bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-mattermost": {
-        "description": "Mattermost bot toolset - self-hosted team messaging (full access)",
+        "description": "Mattermost bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-matrix": {
-        "description": "Matrix bot toolset - decentralized encrypted messaging (full access)",
+        "description": "Matrix bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-dingtalk": {
-        "description": "DingTalk bot toolset - enterprise messaging platform (full access)",
+        "description": "DingTalk bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-feishu": {
-        "description": "Feishu/Lark bot toolset - enterprise messaging via Feishu/Lark (full access)",
+        "description": "Feishu/Lark bot tools",
         "tools": _HERMES_CORE_TOOLS + [
             "feishu_doc_read",
             "feishu_drive_list_comments",
@@ -516,44 +508,44 @@ TOOLSETS = {
     },
 
     "hermes-weixin": {
-        "description": "Weixin bot toolset - personal WeChat messaging via iLink (full access)",
+        "description": "Weixin bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-qqbot": {
-        "description": "QQBot toolset - QQ messaging via Official Bot API v2 (full access)",
+        "description": "QQ bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-wecom": {
-        "description": "WeCom bot toolset - enterprise WeChat messaging (full access)",
+        "description": "WeCom bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-wecom-callback": {
-        "description": "WeCom callback toolset - enterprise self-built app messaging (full access)",
+        "description": "WeCom callback tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
 
     "hermes-sms": {
-        "description": "SMS bot toolset - interact with Hermes via SMS (Twilio)",
+        "description": "SMS bot tools",
         "tools": _HERMES_CORE_TOOLS,
         "includes": []
     },
 
     "hermes-webhook": {
-        "description": "Webhook toolset - receive and process external webhook events",
+        "description": "Webhook tools",
         "tools": _HERMES_WEBHOOK_SAFE_TOOLS,
         "includes": []
     },
 
     "hermes-gateway": {
-        "description": "Gateway toolset - union of all messaging platform tools",
+        "description": "Messaging gateway tools",
         "tools": [],
         "includes": ["hermes-telegram", "hermes-discord", "hermes-whatsapp", "hermes-slack", "hermes-signal", "hermes-bluebubbles", "hermes-email", "hermes-sms", "hermes-mattermost", "hermes-matrix", "hermes-dingtalk", "hermes-feishu", "hermes-wecom", "hermes-wecom-callback", "hermes-weixin", "hermes-qqbot", "hermes-webhook"]
     }
