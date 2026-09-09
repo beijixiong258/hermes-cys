@@ -131,29 +131,6 @@ def test_cli_export_default_does_not_write_into_the_current_checkout(
     assert str(exported[0]) in capsys.readouterr().out
 
 
-def test_slash_export_uses_the_same_managed_destination(
-    tmp_path, monkeypatch, profiles
-):
-    mixin_mod = importlib.import_module("hermes_cli.cli_commands_mixin")
-    default_home = tmp_path / ".hermes"
-    default_home.mkdir()
-    monkeypatch.setattr(profiles, "_get_default_hermes_home", lambda: default_home)
-    monkeypatch.setattr(profiles, "get_active_profile_name", lambda: "default")
-    calls = []
-    monkeypatch.setattr(
-        profiles,
-        "export_profile",
-        lambda name, output: calls.append((name, output)) or output,
-    )
-
-    mixin_mod.CLICommandsMixin()._handle_export_command("/export")
-
-    assert len(calls) == 1
-    assert calls[0][0] == "default"
-    assert Path(calls[0][1]).parent == default_home / "profile-exports"
-    assert not (tmp_path / "default.tar.gz").exists()
-
-
 @pytest.mark.asyncio
 async def test_profile_export_api_uses_the_shared_managed_destination(
     tmp_path, monkeypatch, profiles

@@ -851,21 +851,6 @@ class CLICommandsMixin:
         deleted = prune_quick_snapshots(keep=keep)
         print(f"  Pruned {deleted} old snapshot(s) (keeping {keep}).")
 
-    # ---- /export, /import -----------------------------------------------------------------
-    def _handle_export_command(self, command: str):
-        """Handle /export [profile] [-o path] — export a profile to a shareable .tar.gz archive."""
-        from hermes_cli.profiles import export_profile, get_active_profile_name, get_profile_export_path
-        parts, output, ok = _take_flag(command.split()[1:], "-o")
-        if not ok:
-            return print("  Usage: /export [profile] [-o output.tar.gz]")
-        name = parts[0] if parts else (get_active_profile_name() or "default")
-        try:
-            result = export_profile(name, output or str(get_profile_export_path(name)))
-            _pr(f"  ✓ Exported '{name}' to {result}",
-                "  Share it: the other user runs /import or `hermes profile import <archive>`.")
-        except (ValueError, FileNotFoundError, OSError) as e:
-            print(f"  Error: {e}")
-
     def _handle_import_command(self, command: str):
         """Handle /import <archive.tar.gz> [--name <name>] — import a shared profile archive as a
         new profile."""

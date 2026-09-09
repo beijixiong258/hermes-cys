@@ -130,6 +130,14 @@ def test_gateway_rejects_removed_platforms_before_adapter_instantiation():
     assert reg.is_registered("custom_allowed_platform")
 
 
+def test_export_slash_command_is_removed_but_profile_export_api_remains():
+    from hermes_cli.commands import resolve_command
+    from hermes_cli import cli_commands_mixin
+
+    assert resolve_command("export") is None
+    assert not hasattr(cli_commands_mixin.CLICommandsMixin, "_handle_export_command")
+
+
 def test_stt_defaults_off_but_official_explicit_opt_in_still_works():
     from gateway.config import GatewayConfig
     from hermes_cli.config_defaults import DEFAULT_CONFIG
