@@ -106,36 +106,27 @@ def test_scalar_platform_toolsets_fall_back_to_platform_default():
 
 
 
-def test_get_platform_tools_homeassistant_toolset_enabled_for_cron_when_hass_token_set(monkeypatch):
-    """HA toolset is runtime-gated by check_fn (requires HASS_TOKEN).
-
-    When HASS_TOKEN is set, the user has explicitly opted in — _DEFAULT_OFF_TOOLSETS
-    shouldn't also strip HA from platforms (like cron) that run through
-    _get_platform_tools without an explicit saved toolset list.
-
-    Regression guard for Norbert's HA cron breakage after #14798 made cron
-    honor per-platform tool config.
-    """
+def test_get_platform_tools_homeassistant_toolset_remains_disabled_even_when_hass_token_set(monkeypatch):
+    """The customized build keeps Home Assistant outside the tool surface."""
     monkeypatch.setenv("HASS_TOKEN", "fake-test-token")
 
     cron_enabled = _get_platform_tools({}, "cron")
-    assert "homeassistant" in cron_enabled
-    # moa must stay off — the original goal of #14798
+    assert "homeassistant" not in cron_enabled
     assert "moa" not in cron_enabled
 
     cli_enabled = _get_platform_tools({}, "cli")
-    assert "homeassistant" in cli_enabled
+    assert "homeassistant" not in cli_enabled
 
 
-def test_get_platform_tools_homeassistant_uses_active_profile_token(monkeypatch):
+def test_get_platform_tools_homeassistant_remains_disabled_with_active_profile_token(monkeypatch):
     from agent import secret_scope
 
     monkeypatch.delenv("HASS_TOKEN", raising=False)
     secret_scope.set_multiplex_active(True)
     token = secret_scope.set_secret_scope({"HASS_TOKEN": "profile-token"})
     try:
-        assert "homeassistant" in _get_platform_tools({}, "cron")
-        assert "homeassistant" in _get_platform_tools({}, "cli")
+        assert "homeassistant" not in _get_platform_tools({}, "cron")
+        assert "homeassistant" not in _get_platform_tools({}, "cli")
     finally:
         secret_scope.reset_secret_scope(token)
         secret_scope.set_multiplex_active(False)
@@ -824,11 +815,9 @@ def test_get_effective_configurable_toolsets_dedupes_bundled_plugins():
         f"duplicate toolset keys in effective list: "
         f"{[k for k in keys if keys.count(k) > 1]}"
     )
-    # Spotify specifically — the bug that motivated the dedupe.
+    # Spotify is intentionally outside the customized tool surface.
     spotify_rows = [t for t in all_ts if t[0] == "spotify"]
-    assert len(spotify_rows) == 1, spotify_rows
-    # Built-in label wins over the plugin label.
-    assert spotify_rows[0][1] == "🎵 Spotify"
+    assert spotify_rows == []
 
 
 
@@ -959,40 +948,9 @@ def test_visible_providers_reuses_logged_out_feature_snapshot(monkeypatch):
     )
 
 
-def test_visible_providers_reuses_pool_video_feature_snapshot(monkeypatch):
-    import hermes_cli.tools_config as tools_config
-
-    account = NousPortalAccountInfo(
-        logged_in=True,
-        source="jwt",
-        fresh=False,
-        paid_service_access=False,
-        tool_access=NousToolAccessInfo(
-            enabled=True,
-            coverage={"fal-video": False},
-        ),
-    )
-    features = NousSubscriptionFeatures(
-        subscribed=True,
-        nous_auth_present=True,
-        provider_is_nous=False,
-        features={},
-        account_info=account,
-    )
-    monkeypatch.setattr(
-        tools_config,
-        "get_nous_subscription_features",
-        lambda *args, **kwargs: pytest.fail("feature snapshot was resolved again"),
-    )
-
-    providers = _visible_providers(
-        TOOL_CATEGORIES["video_gen"], {}, features=features
-    )
-
-    assert not any(
-        provider.get("managed_nous_feature") == "video_gen"
-        for provider in providers
-    )
+def test_video_generation_is_outside_customized_tool_surface():
+    """Official video-generation code may remain in-tree, but its setup category is hidden."""
+    assert "video_gen" not in TOOL_CATEGORIES
 
 
 

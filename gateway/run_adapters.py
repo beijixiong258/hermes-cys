@@ -1441,6 +1441,9 @@ class GatewayAdapterLifecycleMixin:
 
     def _instantiate_adapter(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
         """Instantiate the adapter for a platform: plugin registry first, then built-ins."""
+        from hermes_surface_policy import DISABLED_BUILTIN_PLATFORMS
+        if platform.value in DISABLED_BUILTIN_PLATFORMS:
+            return None
         from gateway.run import _instantiate_builtin_adapter
         if hasattr(config, "extra") and isinstance(config.extra, dict):
             config.extra.setdefault("group_sessions_per_user", self.config.group_sessions_per_user)

@@ -13,6 +13,7 @@ from typing import Any, Optional
 from hermes_cli import __version__
 from hermes_cli.config import OPTIONAL_ENV_VARS, write_platform_config_field
 from hermes_cli.setup_hidden_env import is_setup_hidden_env as _is_setup_hidden_env
+from hermes_surface_policy import DISABLED_BUILTIN_PLATFORMS
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -254,6 +255,8 @@ def _messaging_platform_catalog() -> tuple[dict[str, Any], ...]:
     entries: list[dict[str, Any]] = []
     builtin = [m.value for m in Platform.__members__.values() if m.value != "local"]
     for pid in builtin + list(plugin_map):
+        if pid in DISABLED_BUILTIN_PLATFORMS:
+            continue
         if pid in seen:
             continue
         seen.add(pid)

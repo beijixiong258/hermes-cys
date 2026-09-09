@@ -15,6 +15,7 @@ import signal
 import socket
 import subprocess
 import sys
+from hermes_surface_policy import DISABLED_BUILTIN_PLATFORMS
 import textwrap
 import time
 from dataclasses import dataclass
@@ -4784,7 +4785,7 @@ def _all_platforms() -> list[dict]:
         logger.debug("plugin discovery failed during platform enumeration: %s", e)
 
     hide_matrix = sys.platform == "win32"
-    platforms = [dict(p) for p in _PLATFORMS if not (hide_matrix and p.get("key") == "matrix")]
+    platforms = [dict(p) for p in _PLATFORMS if p.get("key") not in DISABLED_BUILTIN_PLATFORMS and not (hide_matrix and p.get("key") == "matrix")]
     by_key = {p["key"]: p for p in platforms}
 
     try:

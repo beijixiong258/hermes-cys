@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set
 
 from hermes_constants import hermes_home_key
+from hermes_surface_policy import DISABLED_BUILTIN_TOOLSETS, DISABLED_BUILTIN_TOOLS, DISABLED_TOOL_MODULES
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,8 @@ def discover_builtin_tools(tools_dir: Optional[Path] = None) -> List[str]:
         _save_discovery_cache(fresh_cache)
     imported: List[str] = []
     for mod_name in module_names:
+        if mod_name in DISABLED_TOOL_MODULES:
+            continue
         try:
             importlib.import_module(mod_name)
             imported.append(mod_name)
@@ -602,6 +605,9 @@ class ToolRegistry:
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""
+        if toolset in DISABLED_BUILTIN_TOOLSETS or name in DISABLED_BUILTIN_TOOLS:
+            logger.debug("Tool '%s' suppressed by customized capability boundary", name)
+            return
         handler_owner = self._plugin_owner_of(handler)
         caller_owner = self._plugin_namespace_of_module(self._caller_module())
         owner = caller_owner or handler_owner

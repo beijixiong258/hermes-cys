@@ -4,7 +4,7 @@ import { isDesktopToolsetVisible } from './desktop-toolsets'
 
 describe('isDesktopToolsetVisible', () => {
   it('hides platform-coupled and internal toolsets', () => {
-    for (const name of ['discord', 'discord_admin', 'yuanbao', 'context_engine', 'moa']) {
+    for (const name of ['discord', 'discord_admin', 'yuanbao', 'context_engine', 'moa', 'video', 'video_gen', 'x_search', 'homeassistant', 'spotify', 'a2a', 'stt']) {
       expect(isDesktopToolsetVisible(name)).toBe(false)
     }
   })

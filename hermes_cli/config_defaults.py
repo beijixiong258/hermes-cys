@@ -1059,7 +1059,8 @@ DEFAULT_CONFIG = {
     },
 
     "stt": {
-        "enabled": True,
+        # Speech-to-text remains disabled in this customized build.
+        "enabled": False,
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
         # No seeded "provider": a stored value counts as an explicit user pick; unset = autodetect

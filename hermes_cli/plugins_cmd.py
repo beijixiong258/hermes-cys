@@ -1252,10 +1252,13 @@ def _bundled_default_on(dir_path) -> bool:
 
 def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict) -> None:
     """Recursive directory scan matching PluginManager._scan_directory_level."""
+    from hermes_surface_policy import is_disabled_plugin_path
     if not base.is_dir():
         return
     for d in sorted(base.iterdir()):
         if not d.is_dir() or (depth == 0 and skip_names and d.name in skip_names):
+            continue
+        if source == "bundled" and is_disabled_plugin_path(prefix, d.name):
             continue
         info = _read_manifest_info(d, prefix)
         if info is None:
@@ -1400,8 +1403,6 @@ _save_context_engine = functools.partial(_write_config_value, "context", "engine
 _PROVIDER_CATEGORY_SPECS = (
     ("Memory Provider", "built-in", "", lambda: _get_current_memory_provider(),
      lambda: _discover_memory_providers(), lambda v: _save_memory_provider(v)),
-    ("Context Engine", "compressor", "compressor", lambda: _get_current_context_engine(),
-     lambda: _discover_context_engines(), lambda v: _save_context_engine(v)),
 )
 
 

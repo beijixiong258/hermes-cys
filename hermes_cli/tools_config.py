@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
+from hermes_surface_policy import DISABLED_BUILTIN_TOOLSETS, DISABLED_CONFIG_TOOLSETS
 from hermes_cli.cli_output import print_info as _print_info
 from hermes_cli.colors import Colors, color
 from hermes_cli.config import cfg_get, load_config, save_config, get_env_value
@@ -78,6 +79,8 @@ CONFIGURABLE_TOOLSETS = [
     ("computer_use",     "🖱️  Computer Use (macOS/Windows/Linux)", "background desktop control via cua-driver"),
 ]
 
+CONFIGURABLE_TOOLSETS = [row for row in CONFIGURABLE_TOOLSETS if row[0] not in DISABLED_CONFIG_TOOLSETS]
+
 
 def gui_toolset_label(label: str) -> str:
     """Strip the leading ``<emoji>`` from a toolset title for GUI surfaces (plugins prefix ``🔌``).
@@ -144,7 +147,7 @@ def _get_effective_configurable_toolsets():
         from hermes_cli.plugins import discover_plugins, get_plugin_toolsets
         discover_plugins()  # idempotent — ensures plugins are loaded
         for entry in get_plugin_toolsets():
-            if entry[0] not in seen:
+            if entry[0] not in seen and entry[0] not in DISABLED_CONFIG_TOOLSETS:
                 seen.add(entry[0])
                 result.append(entry)
     except Exception:
@@ -375,6 +378,9 @@ TOOL_CATEGORIES = {
     },
 }
 
+TOOL_CATEGORIES = {key: value for key, value in TOOL_CATEGORIES.items()
+                   if key not in DISABLED_CONFIG_TOOLSETS}
+
 # Env-var fallback for toolsets NOT in TOOL_CATEGORIES. `vision` is only a presence marker (reconfigure menu +
 # "[no API key]" suffix): setup runs `_configure_vision_backend()` and `_toolset_has_keys("vision")` uses
 # `resolve_vision_provider_client()` — never forcing OpenRouter.
@@ -598,7 +604,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
 
     if explicitly_configured and toolset_names:
         _warn_all_invalid_platform_toolsets(platform, platform_toolsets[platform])
-    return enabled_toolsets
+    return enabled_toolsets - DISABLED_BUILTIN_TOOLSETS
 
 
 def _prune_toolsets_stripped_by_disabled(enabled_toolsets: Set[str], disabled_names: List[str]) -> Set[str]:

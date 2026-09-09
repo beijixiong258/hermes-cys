@@ -551,7 +551,7 @@ class GatewayConfig:
     # Drop outbound "silence narration" (*(silent)*, 🔇, a bare ".") that ping-pongs in bot-to-bot
     # channels; a substrate guard that survives prompt drift.
     filter_silence_narration: bool = True
-    stt_enabled: bool = True  # Auto-transcribe inbound voice messages
+    stt_enabled: bool = False  # Customized build: voice transcription is opt-in.
     stt_echo_transcripts: bool = True  # Echo raw STT transcripts back to the user
     group_sessions_per_user: bool = True  # Isolate group sessions per participant when user IDs exist
     thread_sessions_per_user: bool = False  # False = threads shared across participants
@@ -605,6 +605,9 @@ class GatewayConfig:
         return sorted(connected, key=lambda p: str(p.value))
 
     def _is_platform_connected(self, platform: Platform, config: PlatformConfig) -> bool:
+        from hermes_surface_policy import DISABLED_BUILTIN_PLATFORMS
+        if platform.value in DISABLED_BUILTIN_PLATFORMS:
+            return False
         checker = _PLATFORM_CONNECTED_CHECKERS.get(platform)
         # Weixin needs token AND account_id, so it must bypass the generic token branch.
         if platform == Platform.WEIXIN:
@@ -728,7 +731,7 @@ class GatewayConfig:
             quick_commands=_coerce_dict(data.get("quick_commands", {})),
             sessions_dir=Path(data["sessions_dir"]) if "sessions_dir" in data else get_hermes_home() / "sessions",
             **{name: _coerce_bool(data.get(name), default) for name, default in _TOPLEVEL_BOOL_DEFAULTS.items()},
-            stt_enabled=_coerce_bool(stt_setting("stt_enabled", "enabled"), True),
+            stt_enabled=_coerce_bool(stt_setting("stt_enabled", "enabled"), False),
             stt_echo_transcripts=_coerce_bool(stt_setting("stt_echo_transcripts", "echo_transcripts"), True),
             multiplex_profiles=_coerce_bool(multiplex_profiles, False),
             multiplex_profile_allowlist=pick("multiplex_profile_allowlist"),
@@ -797,6 +800,10 @@ def load_gateway_config() -> GatewayConfig:
 
 def _validate_gateway_config(config: "GatewayConfig") -> None:
     """Validate and sanitize a loaded GatewayConfig in place (after all sources are merged)."""
+    from hermes_surface_policy import DISABLED_BUILTIN_PLATFORMS
+    for platform, pconfig in config.platforms.items():
+        if platform.value in DISABLED_BUILTIN_PLATFORMS:
+            pconfig.enabled = False
     try:
         # Reject known-weak placeholder tokens. Ported from openclaw/openclaw#64586: users who copy
         # .env.example without changing placeholder values get a clear startup error instead of a confusing

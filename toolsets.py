@@ -2,6 +2,8 @@
 
 from typing import Dict, List, Any, Set, Optional, Tuple
 
+from hermes_surface_policy import DISABLED_BUILTIN_TOOLSETS, DISABLED_BUILTIN_TOOLS
+
 
 # Shared tool list for CLI and all messaging platform toolsets (edit once, all
 # platforms follow). Desktop GUI affordances are deliberately NOT here: they live
@@ -44,6 +46,11 @@ _FEISHU_TOOLS = [
     "feishu_drive_reply_comment", "feishu_drive_add_comment",
 ]
 _YUANBAO_TOOLS = ["yb_query_group_info", "yb_query_group_members", "yb_send_dm", "yb_search_sticker", "yb_send_sticker"]
+
+
+# The customized distribution keeps official implementations in-tree but does not expose
+# these optional capability families.
+_HERMES_CORE_TOOLS = [t for t in _HERMES_CORE_TOOLS if t not in DISABLED_BUILTIN_TOOLS]
 
 
 def _ts(description, tools=(), includes=(), **extra):
@@ -235,6 +242,13 @@ TOOLSETS = {
         ],
     ),
 }
+# Remove disabled capability families from static and composite toolsets while preserving
+# the official toolset definitions and their newer structure.
+TOOLSETS = {
+    key: {**value, "tools": [tool for tool in value.get("tools", []) if tool not in DISABLED_BUILTIN_TOOLS],
+          "includes": [name for name in value.get("includes", []) if name not in DISABLED_BUILTIN_TOOLSETS]}
+    for key, value in TOOLSETS.items() if key not in DISABLED_BUILTIN_TOOLSETS
+}
 
 
 def _registry():
@@ -272,6 +286,8 @@ def get_toolset(name: str, *, include_registry: bool = True) -> Optional[Dict[st
     ``_get_platform_tools`` uses False so that a tool registered into a toolset but absent from a platform's
     static composite does not drop the whole toolset from inference. See issue #49622.
     """
+    if name in DISABLED_BUILTIN_TOOLSETS:
+        return None
     toolset = TOOLSETS.get(name)
     if not include_registry:
         return {**toolset, "tools": list(toolset.get("tools", [])), "includes": list(toolset.get("includes", []))} if toolset else None
@@ -393,7 +409,8 @@ def resolve_toolset(name: str, visited: Set[str] = None, *, include_registry: bo
 
 def _get_plugin_toolset_names() -> Set[str]:
     """Registry toolset names absent from the static TOOLSETS dict."""
-    return {n for n in _registry_call("get_registered_toolset_names", ()) if n not in TOOLSETS}
+    return {n for n in _registry_call("get_registered_toolset_names", ())
+            if n not in TOOLSETS and n not in DISABLED_BUILTIN_TOOLSETS}
 
 
 def _get_registry_toolset_aliases() -> Dict[str, str]:

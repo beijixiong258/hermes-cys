@@ -270,6 +270,9 @@ class PlatformRegistry:
 
     def register(self, entry: PlatformEntry, *, scope: Optional[str] = None) -> None:
         """Register a platform adapter entry (last writer wins on name clash)."""
+        from hermes_surface_policy import DISABLED_BUILTIN_PLATFORMS
+        if entry.name in DISABLED_BUILTIN_PLATFORMS:
+            return
         with self._lock:
             if scope is None and entry.source == "plugin":
                 scope = (

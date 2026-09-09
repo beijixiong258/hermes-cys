@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from plugins import plugin_loader as _loader
+from hermes_surface_policy import DISABLED_BUILTIN_TOOLSETS
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,8 @@ _CONTEXT_ENGINE_PLUGINS_DIR = Path(__file__).parent
 
 def discover_context_engines() -> List[Tuple[str, str, bool]]:
     """Return ``[(name, description, is_available), ...]`` for every bundled engine."""
+    if "context_engine" in DISABLED_BUILTIN_TOOLSETS:
+        return []
     return [(child.name, _loader.read_plugin_description(child),
              _loader.probe_availability(lambda c=child: _load_engine_from_dir(c)))
             for child in _loader.iter_plugin_dirs(_CONTEXT_ENGINE_PLUGINS_DIR)]
@@ -24,6 +27,8 @@ def discover_context_engines() -> List[Tuple[str, str, bool]]:
 
 def load_context_engine(name: str) -> Optional["ContextEngine"]:  # noqa: F821
     """Load a ContextEngine instance by name; None if not found or it fails to load."""
+    if "context_engine" in DISABLED_BUILTIN_TOOLSETS:
+        return None
     engine_dir = _CONTEXT_ENGINE_PLUGINS_DIR / name
     if not engine_dir.is_dir():
         logger.debug("Context engine '%s' not found in %s", name, _CONTEXT_ENGINE_PLUGINS_DIR)

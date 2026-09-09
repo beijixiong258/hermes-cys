@@ -21,6 +21,7 @@ from hermes_cli.plugins_manifest import (
     parse_manifest_file, portable_plugin_manifest,
 )
 from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
+from hermes_surface_policy import is_disabled_plugin_path
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -111,6 +112,9 @@ def scan_directory(
         return manifests
     for child in sorted(path.iterdir()):
         if not child.is_dir() or (depth == 0 and skip_names and child.name in skip_names):
+            continue
+        if source == "bundled" and is_disabled_plugin_path(prefix, child.name):
+            logger.debug("Skipping bundled plugin '%s/%s' by customized capability boundary", prefix, child.name)
             continue
         manifest_file = next((f for f in (child / "plugin.yaml", child / "plugin.yml") if f.exists()), None)
         portable_file = child / "plugin.json"
