@@ -14,6 +14,7 @@ from tools.registry import (
     discover_builtin_tools,
     tool_error,
 )
+from hermes_surface_policy import DISABLED_TOOL_MODULES
 
 
 def _dummy_handler(args, **kwargs):
@@ -338,6 +339,7 @@ class TestBuiltinDiscovery:
             for path in sorted(tools_dir.glob("*.py"))
             if path.name not in {"__init__.py", "registry.py", "mcp_tool.py"}
             and _module_registers_tools(path)
+            and f"tools.{path.stem}" not in DISABLED_TOOL_MODULES
         ]
 
         with patch("tools.registry.importlib.import_module"):

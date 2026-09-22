@@ -1,7 +1,9 @@
 """Tests for toolsets.py — toolset resolution, validation, and composition."""
 
+import pytest
 import toolsets as toolsets_mod
 from tools.registry import ToolRegistry
+from hermes_surface_policy import DISABLED_BUILTIN_TOOLSETS
 from toolsets import (
     TOOLSETS,
     get_toolset,
@@ -32,6 +34,8 @@ class TestGetToolset:
         assert "web_search" in ts["tools"]
 
     def test_x_search_toolset_marks_read_only_and_points_to_xurl(self):
+        if "x_search" in DISABLED_BUILTIN_TOOLSETS:
+            pytest.skip("x_search is disabled by the local Hermes surface policy")
         ts = get_toolset("x_search")
         assert ts is not None
         assert ts["tools"] == ["x_search"]
@@ -225,6 +229,7 @@ class TestToolsetConsistency:
         the invariant is that the core set is identical across platforms.
         """
         platforms = ["hermes-cli", "hermes-telegram", "hermes-discord", "hermes-whatsapp", "hermes-slack", "hermes-signal", "hermes-homeassistant"]
+        platforms = [p for p in platforms if p in TOOLSETS]
         tool_sets = [set(TOOLSETS[p]["tools"]) for p in platforms]
         # All platforms must contain the shared core; platform-specific
         # extras are OK (subset check, not equality).
