@@ -606,7 +606,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             except OSError:
                 pass  # stat failed — fall through to full read
 
-        result = _get_file_ops(task_id).read_file(path, offset, limit)
+        result = _get_file_ops(task_id).read_file(resolved_str, offset, limit)
         result_dict = result.to_dict()
 
         # Cache a not-found result for retries. Deliberately NO early return:
@@ -970,7 +970,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             return cached_search_nf
 
         result = _get_file_ops(task_id).search(
-            pattern=pattern, path=path, target=target, file_glob=file_glob,
+            pattern=pattern, path=resolved_search_path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
         omitted = _filter_read_blocked_search_results(result, task_id)
         for m in getattr(result, "matches", None) or ():
@@ -1027,13 +1027,13 @@ READ_FILE_SCHEMA = {
     # route we trust (_read_file_schema_overrides). Scanned-page coverage
     # teaching lives in the response-time NEEDS-OCR warning
     # (read_extract.py); the schema doesn't pre-teach it.
-    "description": "Read a text file with line numbers and pagination. Use this instead of cat/head/tail in terminal. Output format: 'LINE_NUM|CONTENT'. Suggests similar filenames if not found. Use offset and limit for large files. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB. Cannot read images/binary — use vision_analyze for images.",
+    "description": "按行号分页读取文本文件，优先于在 terminal 中使用 cat、head 或 tail。输出格式为 LINE_NUM|CONTENT；文件不存在时提示相似名称。大文件用 offset 和 limit 分页，超过约 10 万字符时在行边界截断并返回 next_offset，继续读取剩余内容。可自动提取 .ipynb、Office（.docx/.xlsx/.pptx 和旧版 .doc/.ppt/.xls）、PDF 文本层、OpenDocument、RTF、EPUB 的文字。不能读取图片或二进制文件；图片使用 vision_analyze。",
     "parameters": {
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "Path to the file to read (absolute, relative, or ~/path)"},
-            "offset": {"type": "integer", "description": "Line number to start reading from (1-indexed, default: 1)", "default": 1, "minimum": 1},
-            "limit": {"type": "integer", "description": "Maximum number of lines to read (default: 2000, max: 2000). Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": DEFAULT_READ_LIMIT, "maximum": 2000}
+            "path": {"type": "string", "description": "文件路径，可为绝对路径、相对路径或 ~/path。"},
+            "offset": {"type": "integer", "description": "起始行号，从 1 开始，默认 1。", "default": 1, "minimum": 1},
+            "limit": {"type": "integer", "description": "最多读取的行数，默认且最大为 2000；另受约 10 万字符预算限制，可用 next_offset 继续读取。", "default": DEFAULT_READ_LIMIT, "maximum": 2000}
         },
         "required": ["path"]
     }
@@ -1041,12 +1041,12 @@ READ_FILE_SCHEMA = {
 
 WRITE_FILE_SCHEMA = {
     "name": "write_file",
-    "description": "Write content to a file, completely replacing existing content. Use this instead of echo/cat heredoc in terminal. Creates parent directories automatically. OVERWRITES the entire file — use 'patch' for targeted edits. Auto-runs syntax checks on .py/.json/.yaml/.toml and other linted languages; only NEW errors introduced by this write are surfaced (pre-existing errors are filtered out). The result's verified:true means the on-disk content hash was confirmed — do NOT re-read the file to check the write landed.",
+    "description": "将完整内容写入文件，覆盖已有内容，并自动创建父目录。优先使用本工具创建文件；定点修改使用 patch。自动检查 .py、.json、.yaml、.toml 等受支持文件的语法，只报告本次写入新引入的问题。结果中 verified:true 表示已核对文件实际内容，无需再次读取确认写入。",
     "parameters": {
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "Path to the file to write (will be created if it doesn't exist, overwritten if it does)"},
-            "content": {"type": "string", "description": "Complete content to write to the file"},
+            "path": {"type": "string", "description": "目标文件路径，不存在时创建，存在时覆盖。"},
+            "content": {"type": "string", "description": "要写入文件的完整内容。"},
             # NOTE: the handler still accepts `cross_profile` (bool) — it now
             # bypasses only the #32049 sandbox-mirror lost-write guards, whose
             # rejection error teaches it. Unadvertised: the cross-PROFILE
@@ -1068,29 +1068,26 @@ PATCH_SCHEMA = {
     # from any model regardless (replay compat + strong models that know
     # V4A anyway): mode defaults to 'replace' when omitted.
     "description": (
-        "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. "
-        "Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. "
-        "Returns a unified diff. Auto-runs syntax checks after editing. "
-        "Finds a unique string and replaces it."
+        "对文件做定点查找替换，优先于在 terminal 中使用 sed 或 awk。使用 9 种模糊匹配策略容忍轻微空白和缩进差异，替换唯一匹配文本，返回统一差异，并自动做语法检查。"
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "path": {
                 "type": "string",
-                "description": "File path to edit.",
+                "description": "要编辑的文件路径。",
             },
             "old_string": {
                 "type": "string",
-                "description": "Exact text to find and replace. Must be unique in the file unless replace_all=true. Include surrounding context lines to ensure uniqueness.",
+                "description": "要查找并替换的原文。未设 replace_all=true 时须在文件中唯一，可包含相邻上下文以确保唯一匹配。",
             },
             "new_string": {
                 "type": "string",
-                "description": "Changed replacement text; it must differ from old_string. Pass empty string '' to delete the matched text.",
+                "description": "替换后的文本，必须不同于 old_string；空字符串表示删除匹配内容。",
             },
             "replace_all": {
                 "type": "boolean",
-                "description": "Replace all occurrences instead of requiring a unique match (default: false)",
+                "description": "替换全部匹配项，不再要求唯一匹配，默认 false。",
                 "default": False,
             },
             # NOTE: handler still accepts `cross_profile` — see write_file's
@@ -1106,25 +1103,19 @@ PATCH_SCHEMA = {
 # V4A layer, rendered only for OpenAI-family main models (see PATCH_SCHEMA
 # comment). Kept as data so the override composes it deterministically.
 _PATCH_V4A_DESCRIPTION = (
-    "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. "
-    "Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. "
-    "Returns a unified diff. Auto-runs syntax checks after editing.\n\n"
-    "REPLACE MODE (mode='replace', default): find a unique string and replace it. "
-    "REQUIRED PARAMETERS: mode, path, old_string, new_string.\n"
-    "PATCH MODE (mode='patch'): apply V4A multi-file patches for bulk changes. "
-    "REQUIRED PARAMETERS: mode, patch."
+    "对文件做定点查找替换，优先于在 terminal 中使用 sed 或 awk。使用 9 种模糊匹配策略容忍轻微空白和缩进差异，返回统一差异，并自动做语法检查。\n\nmode='replace'（默认）：替换唯一匹配文本，提供 mode、path、old_string、new_string。\nmode='patch'：应用 V4A 多文件补丁，提供 mode 和 patch。"
 )
 
 _PATCH_V4A_PARAMS = {
     "mode": {
         "type": "string",
         "enum": ["replace", "patch"],
-        "description": "Edit mode. 'replace' (default): requires path + old_string + new_string. 'patch': requires patch content only.",
+        "description": "编辑模式：replace（默认）需要 path、old_string、new_string；patch 只需要补丁内容。",
         "default": "replace",
     },
     "patch": {
         "type": "string",
-        "description": "REQUIRED when mode='patch'. V4A format patch content. Format:\n*** Begin Patch\n*** Update File: path/to/file\n@@ context hint @@\n context line\n-removed line\n+added line\n*** End Patch",
+        "description": "mode='patch' 时必填的 V4A 补丁，格式：\n*** Begin Patch\n*** Update File: path/to/file\n@@ 上下文提示 @@\n 上下文行\n-删除的行\n+新增的行\n*** End Patch",
     },
 }
 
@@ -1156,19 +1147,19 @@ def _is_openai_family_main() -> bool:
 
 SEARCH_FILES_SCHEMA = {
     "name": "search_files",
-    "description": "Search file contents or find files by name. Use this instead of grep/rg/find/ls in terminal. Ripgrep-backed, faster than shell equivalents. On macOS, broad searches above the user home automatically skip TCC-protected folders (Desktop, Documents, Downloads, Library, Movies, Music, Pictures); target one directly when access is intentional.\n\nContent search (target='content'): Regex search inside files. Output modes: full matches with line numbers, file paths only, or match counts.\n\nFile search (target='files'): Find files by glob pattern (e.g., '*.py', '*config*'). Also use this instead of ls. Discovery order is the fast bounded default; exact global newest-first order is an explicit opt-in and may scan the full tree.",
+    "description": "搜索文件内容或按名称查找文件，优先于在 terminal 中调用 grep、rg、find 或 ls，底层使用 Ripgrep。\n\ntarget='content' 使用正则表达式搜索内容，可返回带行号的匹配、文件路径或匹配数量。target='files' 按 glob 模式查找文件，如 '*.py'、'*config*'，也用于列出文件。默认按有界遍历顺序返回；精确按全局修改时间倒序排列须显式选择，可能遍历整个目录树。",
     "parameters": {
         "type": "object",
         "properties": {
-            "pattern": {"type": "string", "description": "Regex pattern for content search, or glob pattern (e.g., '*.py') for file search"},
-            "target": {"type": "string", "enum": ["content", "files"], "description": "'content' searches inside file contents, 'files' searches for files by name", "default": "content"},
-            "path": {"type": "string", "description": "Directory or file to search in (default: current working directory)", "default": "."},
-            "file_glob": {"type": "string", "description": "Filter files by pattern in grep mode (e.g., '*.py' to only search Python files)"},
-            "limit": {"type": "integer", "description": "Maximum number of results to return (default: 50)", "default": 50},
-            "offset": {"type": "integer", "description": "Skip first N results for pagination (default: 0)", "default": 0},
-            "order": {"type": "string", "enum": ["discovery", "modified"], "description": "File-search order: 'discovery' is fast bounded traversal order; 'modified' is exact global newest-first and may scan the full tree; ignored for content", "default": "discovery"},
-            "output_mode": {"type": "string", "enum": ["content", "files_only", "count"], "description": "Output format for grep mode: 'content' shows matching lines with line numbers, 'files_only' lists file paths, 'count' shows match counts per file", "default": "content"},
-            "context": {"type": "integer", "description": "Number of context lines before and after each match (grep mode only)", "default": 0}
+            "pattern": {"type": "string", "description": "内容搜索使用正则表达式；文件名搜索使用 glob 模式，如 '*.py'。"},
+            "target": {"type": "string", "enum": ["content", "files"], "description": "content 搜索文件内容；files 按名称查找文件。", "default": "content"},
+            "path": {"type": "string", "description": "要搜索的目录或文件，默认当前工作目录。", "default": "."},
+            "file_glob": {"type": "string", "description": "内容搜索时按文件名模式筛选，如 '*.py' 仅搜索 Python 文件。"},
+            "limit": {"type": "integer", "description": "最多返回的结果数，默认 50。", "default": 50},
+            "offset": {"type": "integer", "description": "分页时跳过前 N 项，默认 0。", "default": 0},
+            "order": {"type": "string", "enum": ["discovery", "modified"], "description": "文件名搜索顺序：discovery 按有界遍历顺序快速返回；modified 精确按全局修改时间倒序排列，可能扫描整棵目录树。内容搜索忽略此项。", "default": "discovery"},
+            "output_mode": {"type": "string", "enum": ["content", "files_only", "count"], "description": "内容搜索的输出格式：content 返回带行号的匹配行；files_only 返回文件路径；count 返回各文件匹配数量。", "default": "content"},
+            "context": {"type": "integer", "description": "每个匹配前后显示的上下文行数，仅用于内容搜索。", "default": 0}
         },
         "required": ["pattern"]
     }
@@ -1243,7 +1234,7 @@ def _read_file_schema_overrides():
         if hosted_ocr_available():
             return {
                 "description": READ_FILE_SCHEMA["description"].replace(
-                    "PDF (text layer)", "PDF (scanned or text)"
+                    "PDF 文本层", "PDF（扫描件或文本）"
                 )
             }
     except Exception:  # noqa: BLE001

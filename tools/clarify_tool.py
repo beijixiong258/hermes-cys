@@ -238,22 +238,12 @@ def check_clarify_requirements() -> bool:
 CLARIFY_SCHEMA = {
     "name": "clarify",
     "description": (
-        "Ask the user one or more questions when you need a decision, "
-        "clarification, or feedback before proceeding. Pass every question "
-        f"in `questions` (1-{MAX_QUESTIONS} entries) — a single question is a "
-        "one-entry array, and several INDEPENDENT questions belong in ONE "
-        "call (one form beats a chain of clarify calls; if one answer would "
-        "change another question, ask separately). Per question: "
-        f"single-select (up to {MAX_CHOICES} choices — put your recommended "
-        "option FIRST, the UI marks it '(Recommended)' and auto-appends an "
-        "'Other' free-text row), multi-select (multi_select=true), or "
-        "open-ended (omit choices). Options go ONLY in `choices`, never "
-        "enumerated inside the question text (choices render as pickable "
-        "rows; options written into the question are dead prose the user "
-        "can't click). Result: {responses: [...]} in question order (plus "
-        "timed_out=true if the user stopped part-way). Prefer deciding "
-        "low-stakes questions yourself; don't use this for dangerous-command "
-        "confirmation (the terminal tool handles that)."
+        "需要用户决策、澄清或反馈时提问。所有问题放入 questions 数组，"
+        f"每次 1–{MAX_QUESTIONS} 项；独立问题合并调用，有依赖的问题分开询问。"
+        f"每题可单选（最多 {MAX_CHOICES} 项，推荐项放首位，界面自动添加推荐标记及其他答案输入框）、"
+        "多选（multi_select=true）或自由回答（省略 choices）。选项仅放在 choices 中，不写入问题正文。"
+        "回答按问题顺序返回 responses，用户中途停止时附带 timed_out=true。"
+        "低风险问题优先自行判断，命令执行确认由 terminal 处理。"
     ),
     "parameters": {
         "type": "object",
@@ -263,10 +253,7 @@ CLARIFY_SCHEMA = {
                 "minItems": 1,
                 "maxItems": MAX_QUESTIONS,
                 "description": (
-                    "The question(s). Each: question text (options excluded), "
-                    "optional choices (recommended first; omit for free-text), "
-                    "optional multi_select. Responses come back in question "
-                    "order with the question text echoed."
+                    "问题数组。每项包含不带选项的问题正文，可选 choices（推荐项在前；自由回答时省略）和 multi_select。回答按题目顺序返回，并带上原问题。"
                 ),
                 "items": {
                     "type": "object",

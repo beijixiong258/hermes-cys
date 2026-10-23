@@ -11,6 +11,7 @@ and an ``__init__.py`` exposing ``register(ctx)``. Plugins register callbacks fo
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib.metadata
 import inspect
 import json
@@ -135,6 +136,10 @@ VALID_HOOKS: Set[str] = {
     # surface: "cli"|"gateway"|"smart"; post_approval_response adds choice ("once"|"session"|
     # "always"|"deny"|"timeout"|"smart_approve"|"smart_deny") and decided_by.
     "pre_approval_request", "post_approval_response",
+    # Final host decision, including bypass/cache/error paths; grant_id is verified via tools.approval.
+    "post_approval_decision",
+    # Final tool authorization check after argument transforms and approval; block-only, fail closed.
+    "pre_tool_execution",
     # pre_transcription: after provider resolution, BEFORE any backend runs. Kwargs: file_path,
     # provider, model, language, prompt, source. Return None or a dict mutating prompt/language/
     # model (registration order, last-writer-wins; file_path is read-only).
@@ -1754,6 +1759,9 @@ class _PreToolCallDirective:
     message: Optional[str] = None
     rule_key: Optional[str] = None
     modified_args: Optional[Dict[str, Any]] = None
+    require_human: bool = False
+    allow_session: bool = True
+    allow_permanent: bool = True
 
 
 def set_thread_tool_whitelist(
@@ -1772,46 +1780,53 @@ def _get_pre_tool_call_directive_details(
     tool_name: str, args: Optional[Dict[str, Any]], task_id: str = "", session_id: str = "",
     tool_call_id: str = "", turn_id: str = "", api_request_id: str = "",
     middleware_trace: Optional[List[Dict[str, Any]]] = None,
+    execution_context: Optional[Dict[str, Any]] = None,
 ) -> _PreToolCallDirective:
     """Check ``pre_tool_call`` hooks for ``{"action": "block", "message"}`` (veto; message becomes
     the tool result) or ``{"action": "approve", "message", "rule_key"?}`` (escalate ANY tool to the
-    human-approval gate; ``rule_key`` picks the ``[a]lways`` allowlist grain). First valid directive
-    wins; irrelevant returns are ignored."""
+    human-approval gate; ``rule_key`` picks the allowlist grain). ``require_human``, ``allow_session``
+    and ``allow_permanent`` optionally constrain approval. A block overrides approval requests;
+    all argument modifications are accumulated and reviewed again before approval."""
     allowed = getattr(_thread_tool_whitelist, "allowed", None)
     if allowed is not None and tool_name not in allowed:
         fmt = getattr(_thread_tool_whitelist, "fmt", "Tool '{tool_name}' denied")
         return _PreToolCallDirective(action="block", message=fmt.format(tool_name=tool_name))
     from hermes_cli.lifecycle import invoke_hook as invoke_lifecycle_hook
     hook_results = invoke_lifecycle_hook(
-        "pre_tool_call", tool_name=tool_name, args=args if isinstance(args, dict) else {},
+        "pre_tool_call", tool_name=tool_name, args=copy.deepcopy(args) if isinstance(args, dict) else {},
         task_id=task_id, session_id=session_id, tool_call_id=tool_call_id, turn_id=turn_id,
         api_request_id=api_request_id, middleware_trace=list(middleware_trace or []),
+        execution_context=copy.deepcopy(execution_context or {}),
     )
     modified_args: Optional[Dict[str, Any]] = None
+    directive = None
     for result in hook_results:
         if not isinstance(result, dict):
             continue
-        action = result.get("action")
-        # "modify" — transform tool_input before dispatch. Processed before the block/approve gate
-        # so modify directives are visible even when a later hook blocks. Each modify directive
-        # shallow-merges its keys into one accumulated dict built from the original args.
-        if action == "modify":
-            partial = result.get("args")
+        action = result.get('action')
+        if action == 'modify':
+            partial = result.get('args')
             if isinstance(partial, dict) and partial:
                 modified_args = {**(modified_args if modified_args is not None else
                                     (args if isinstance(args, dict) else {})), **partial}
             continue
-        if action not in ("block", "approve"):
+        if action not in ('block', 'approve'):
             continue
-        message = result.get("message")
+        message = result.get('message')
         message = message if isinstance(message, str) and message else None
-        # A block directive requires a message (it becomes the tool result); approve's is optional.
-        if action == "block" and not message:
+        if action == 'block' and not message:
             continue
-        rule_key = result.get("rule_key") if action == "approve" else None
+        options = {name: result.get(name, default) for name, default in
+                   (('require_human', False), ('allow_session', True), ('allow_permanent', True))}
+        if action == 'approve' and any(not isinstance(value, bool) for value in options.values()):
+            return _PreToolCallDirective(action='block', message='BLOCKED: invalid plugin approval options')
+        rule_key = result.get('rule_key') if action == 'approve' else None
         rule_key = (rule_key.strip() or None) if isinstance(rule_key, str) else None
-        return _PreToolCallDirective(action=action, message=message, rule_key=rule_key, modified_args=modified_args)
-    return _PreToolCallDirective(modified_args=modified_args)
+        candidate = dict(action=action, message=message, rule_key=rule_key, **options)
+        # A policy failure/veto must not be hidden by an earlier approval request.
+        if directive is None or action == 'block':
+            directive = candidate
+    return _PreToolCallDirective(**(directive or {}), modified_args=modified_args)
 
 
 def get_pre_tool_call_directive(
@@ -1857,7 +1872,10 @@ def _resolve_block_from_details(
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
+            result = request_tool_approval(
+                tool_name, details.message or '', rule_key=details.rule_key or tool_name,
+                require_human=details.require_human, allow_session=details.allow_session,
+                allow_permanent=details.allow_permanent)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1874,12 +1892,44 @@ def _resolve_block_from_details(
 def _dispatch_pre_tool_call_hooks(
     tool_name: str, args: Optional[Dict[str, Any]], **hook_kwargs: Any
 ) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
-    """Invoke ``pre_tool_call`` hooks once; return ``(block_message, modified_args)`` — the resolved
-    block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
-    details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
-    block_msg = _resolve_block_from_details(
-        details, tool_name, **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
-    return (block_msg, details.modified_args)
+    """Review the final normalized arguments; bounded re-review prevents modifier loops."""
+    current = args
+    modified_args = None
+    for _ in range(3):
+        details = _get_pre_tool_call_directive_details(tool_name, current, **hook_kwargs)
+        if details.action == 'block':
+            return details.message, modified_args
+        if details.modified_args is not None and details.modified_args != current:
+            from tools.tool_execution_context import prepare_tool_execution
+            candidate, context = prepare_tool_execution(
+                tool_name, details.modified_args, task_id=hook_kwargs.get('task_id', ''),
+                session_id=hook_kwargs.get('session_id', ''))
+            if candidate != current:
+                current = candidate
+                hook_kwargs['execution_context'] = context
+                modified_args = current
+                continue
+        block_msg = _resolve_block_from_details(
+            details, tool_name, **{k: hook_kwargs.get(k, '') for k in ('turn_id', 'tool_call_id', 'session_id')})
+        return block_msg, modified_args
+    return 'BLOCKED: plugin argument modifications did not stabilize for review', modified_args
+
+
+def resolve_pre_tool_execution_block(
+    tool_name: str, args: Optional[Dict[str, Any]], **hook_kwargs: Any
+) -> Optional[str]:
+    """Run final policy checks immediately before execution; no transforms or approval at this stage."""
+    from hermes_cli.lifecycle import invoke_hook as invoke_lifecycle_hook
+    try:
+        results = invoke_lifecycle_hook('pre_tool_execution', tool_name=tool_name,
+                                        args=copy.deepcopy(args) if isinstance(args, dict) else {},
+                                        **copy.deepcopy(hook_kwargs))
+    except Exception:
+        return 'BLOCKED: final tool authorization hook failed'
+    for result in results:
+        if isinstance(result, dict) and result.get('action') in ('block', 'approve', 'modify'):
+            return str(result.get('message') or 'BLOCKED: final tool authorization requires a new review')
+    return None
 
 
 def get_pre_verify_continue_message(

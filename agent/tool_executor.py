@@ -18,6 +18,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass
+from copy import deepcopy
 from typing import Any, Callable, Optional
 
 from agent.display import (
@@ -253,6 +254,7 @@ class _ToolCallRef:
     task_id: str
     call_id: str
     trace: list
+    execution_context: dict | None = None
 
     def middleware_kwargs(self) -> dict[str, Any]:
         """Keyword form ``_run_agent_tool_execution_middleware`` (and tests patching it) expect."""
@@ -273,6 +275,7 @@ class _ToolCallRef:
             effective_task_id=self.task_id,
             tool_call_id=self.call_id,
             middleware_trace=list(self.trace if trace is None else trace),
+            execution_context=self.execution_context,
             **outcome,
         )
 
@@ -439,6 +442,7 @@ class _ManagedToolResult:
     middleware_trace: list[dict[str, Any]]
     blocked: bool
     dispatched: bool
+    execution_context: dict | None = None
 
 
 class _ToolTimeoutResult(str):
@@ -614,20 +618,24 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_message: Optional[st
 
 
 def _pre_tool_block(agent, ref: _ToolCallRef):
-    """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
-    hook-modified args applied. Hook failures never block."""
+    """Review copied canonical targets; policy infrastructure errors fail closed."""
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+        from tools.tool_execution_context import prepare_tool_execution
 
+        ref.args, ref.execution_context = prepare_tool_execution(
+            ref.name, ref.args, task_id=ref.task_id, session_id=getattr(agent, "session_id", "") or "")
         block_msg, modified_args = _dispatch_pre_tool_call_hooks(
-            ref.name,
-            ref.args,
-            **tool_hook_ids(agent, ref.task_id, ref.call_id),
-            middleware_trace=list(ref.trace),
+            ref.name, ref.args, **tool_hook_ids(agent, ref.task_id, ref.call_id),
+            middleware_trace=list(ref.trace), execution_context=deepcopy(ref.execution_context),
         )
-        return block_msg, (ref.args if modified_args is None else modified_args)
-    except Exception:
-        return None, ref.args
+        if modified_args is not None:
+            ref.args, ref.execution_context = prepare_tool_execution(
+                ref.name, modified_args, task_id=ref.task_id, session_id=getattr(agent, "session_id", "") or "")
+        return block_msg, ref.args
+    except Exception as exc:
+        logger.error("pre_tool_call policy failed for %s: %s", ref.name, exc)
+        return f"BLOCKED: tool policy failed ({type(exc).__name__})", ref.args
 
 
 def _dispatch_authorized_once(
@@ -659,6 +667,7 @@ def _dispatch_authorized_once(
         resolve = lambda: _pre_tool_block(agent, ref)  # noqa: E731
         block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
         state.args = ref.args
+        state.execution_context = ref.execution_context
 
     guardrail_decision = None
     if block_message is None:
@@ -680,7 +689,19 @@ def _dispatch_authorized_once(
         agent._iters_since_skill = 0
 
     _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
-    return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+    from tools.tool_execution_context import check_tool_execution, execution_context_scope
+    ids = tool_hook_ids(agent, ref.task_id, ref.call_id)
+    try:
+        ref.args, ref.execution_context, block_message = check_tool_execution(ref.name, ref.args, ids)
+    except Exception as exc:
+        block_message = f"BLOCKED: execution policy failed ({type(exc).__name__})"
+    state.args, state.execution_context = ref.args, ref.execution_context
+    if block_message is not None:
+        state.blocked = True
+        return _blocked_tool_result(agent, ref, block_message=block_message,
+                                    block_error_type="plugin_block", guardrail_decision=None)
+    with execution_context_scope(ref.name, ref.args, ids, ref.execution_context):
+        return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
 
 
 def _run_agent_tool_execution_middleware(
@@ -1186,6 +1207,7 @@ class _ConcurrentBatch:
                 authorization_gate=self.authorization_gate,
             )
             result, ref.args, ref.trace = managed.result, managed.args, managed.middleware_trace
+            ref.execution_context = managed.execution_context
             blocked, dispatched = managed.blocked, managed.dispatched
         except _BatchAbandoned:
             logger.info("tool %s abandoned at start-order gate; skipping dispatch", ref.name)
@@ -1592,6 +1614,7 @@ def _run_sequential_call(
             display_index=display_index,
         )
         ref.args = managed.args
+        ref.execution_context = managed.execution_context
         _spinner_result = managed.result
     except KeyboardInterrupt:
         if not dispatch.handles_keyboard_interrupt:
@@ -1625,6 +1648,7 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
     """Terminal hook → observe → commit → completion callbacks/print for one sequential
     result; False when the incremental flush failed (the caller must stop the batch)."""
     ref.args, ref.trace, function_result = managed.args, managed.middleware_trace, managed.result
+    ref.execution_context = managed.execution_context
     _execution_timed_out = isinstance(function_result, (_ToolTimeoutResult, _ToolCancelledResult))
     # Multimodal dict results (_multimodal=True) are not sliceable as strings.
     _result_len = len(function_result) if isinstance(function_result, str) else len(str(function_result))

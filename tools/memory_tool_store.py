@@ -16,8 +16,7 @@ logger = logging.getLogger("tools.memory_tool")
 
 # Block header prefixes rendered by _render_block; agent/conversation_compression.py
 # matches them to detect a leftover block for an emptied target — keep in lockstep.
-MEMORY_BLOCK_HEADERS = {
-    "memory": "MEMORY (your personal notes)", "user": "USER PROFILE (who the user is)"}
+MEMORY_BLOCK_HEADERS = {'memory': '记忆（个人笔记）', 'user': '用户资料（用户信息）'}
 
 ENTRY_DELIMITER = "\n§\n"
 
@@ -180,7 +179,7 @@ class MemoryStore:
 
     def _usage_pct(self, target: str, current: int) -> str:
         limit = self._char_limit(target)
-        return f"{min(100, int((current / limit) * 100)) if limit > 0 else 0}% — {current:,}/{limit:,} chars"
+        return f"{min(100, int((current / limit) * 100)) if limit > 0 else 0}% — {current:,}/{limit:,} 字符"
 
     def _failure_with_entries(self, target: str, message: str) -> Dict[str, Any]:
         """Consolidation failure carrying the live entries so the model can consolidate."""
@@ -355,12 +354,13 @@ class MemoryStore:
                 "note": "Write saved. This update is complete — do not repeat it."}
 
     def _render_block(self, target: str, entries: List[str]) -> str:
-        """System prompt block: header + usage indicator + entries ("" when empty)."""
+        """System prompt block: plain header and paragraphs ("" when empty)."""
         if not entries:
             return ""
-        content, sep = ENTRY_DELIMITER.join(entries), "═" * 46
+        stored_chars = len(ENTRY_DELIMITER.join(entries))
+        content = "\n\n".join(entries)
         title = MEMORY_BLOCK_HEADERS["user" if target == "user" else "memory"]
-        return f"{sep}\n{title} [{self._usage_pct(target, len(content))}]\n{sep}\n{content}"
+        return f"{title} [{self._usage_pct(target, stored_chars)}]\n\n{content}"
 
     @staticmethod
     def _read_raw_checked(path: Path) -> Tuple[str, bool]:

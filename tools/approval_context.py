@@ -91,6 +91,12 @@ def set_current_observability_context(*, turn_id: str = "", tool_call_id: str = 
             _approval_session_id.set(session_id or ""))
 
 
+def get_current_observability_context() -> dict[str, str]:
+    """Return the host-owned identity attached to the current approval request."""
+    return {'turn_id': _approval_turn_id.get(), 'tool_call_id': _approval_tool_call_id.get(),
+            'session_id': _approval_session_id.get()}
+
+
 def reset_current_observability_context(tokens: _Tokens) -> None:
     """Restore prior approval hook correlation IDs."""
     turn_token, tool_token, session_token = tokens

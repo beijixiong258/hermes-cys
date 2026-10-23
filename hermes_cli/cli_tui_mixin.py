@@ -15,7 +15,6 @@ import threading
 import time
 
 from agent.interrupt_compat import request_hard_interrupt
-from hermes_cli.commands_completion import SlashCommandAutoSuggest, SlashCommandCompleter
 from pathlib import Path
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import FileHistory
@@ -28,7 +27,6 @@ from prompt_toolkit.layout import (
     Window,
     WindowAlign)
 from prompt_toolkit.layout.dimension import Dimension
-from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import (
     ConditionalProcessor,
     PasswordProcessor,
@@ -989,25 +987,8 @@ class CLITuiMixin:
         event.app.invalidate()
 
     def _tui_handle_tab(self, event):
-        """Tab: accept the open completion, else the ghost auto-suggestion, else start completions.
-
-        After accepting a provider like 'anthropic:' the menu closes and complete_while_typing
-        doesn't fire (no keystroke); re-triggering here makes stage-2 models appear immediately.
-        """
-        buf = event.current_buffer
-        if buf.complete_state:
-            completion = buf.complete_state.current_completion
-            if completion is None:
-                # Menu open but nothing selected — select first then grab it
-                buf.go_to_completion(0)
-                completion = buf.complete_state and buf.complete_state.current_completion
-            if completion is None:
-                return
-            buf.apply_completion(completion)
-        elif buf.suggestion and buf.suggestion.text:
-            buf.insert_text(buf.suggestion.text)
-        else:
-            buf.start_completion()
+        """Ignore Tab in text inputs; modal question navigation has its own binding."""
+        return None
 
     def _tui_handle_double_escape(self, event):
         """Double ESC discards the draft and attached images (Claude Code / Gemini CLI gesture).
@@ -2085,25 +2066,19 @@ class CLITuiMixin:
             input_area=input_area,
             input_rule_bot=input_rule_bot,
             voice_status_bar=voice_status_bar,
-            completions_menu=CompletionsMenu(max_height=12, scroll_offset=1))))
+            completions_menu=None)))
         self._tui_set_base_style()
         return layout, PTStyle.from_dict(self._build_tui_style_dict())
 
     def _tui_build_input_area(self):
-        """Multi-line prompt TextArea with slash completion, paste-collapse tracking and
+        """Candidate-free multi-line prompt TextArea with paste-collapse tracking and
         placeholder/password processors."""
-        from cli import _estimate_tui_input_height, get_skill_bundles, get_skill_commands
-        from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
-        from prompt_toolkit.completion import ThreadedCompleter
+        from cli import _estimate_tui_input_height
         cli_ref = self
 
         def get_prompt():
             return cli_ref._get_tui_prompt_fragments()
 
-        _completer = SlashCommandCompleter(
-            skill_commands_provider=lambda: get_skill_commands(),
-            command_filter=cli_ref._command_available,
-            skill_bundles_provider=lambda: get_skill_bundles())
         input_area = TextArea(
             height=Dimension(min=1, max=8, preferred=1),
             prompt=get_prompt,
@@ -2112,13 +2087,9 @@ class CLITuiMixin:
             wrap_lines=True,
             read_only=Condition(lambda: bool(cli_ref._command_blocks_input)),
             history=FileHistory(str(self._history_file)),
-            # The completer does blocking work (fuzzy @-file indexing shells out to rg/fd with a
-            # 2s timeout; path completion hits os.listdir/stat), so complete_while_typing inline
-            # would stall the render loop per keystroke (WSL2/slow FS). ThreadedCompleter moves
-            # it off the UI event loop.
-            completer=ThreadedCompleter(_completer),
-            complete_while_typing=True,
-            auto_suggest=SlashCommandAutoSuggest(history_suggest=AutoSuggestFromHistory(), completer=_completer),
+            completer=None,
+            complete_while_typing=False,
+            auto_suggest=None,
         )
         # Keep prompt_toolkit on its simple tempfile path: buffer.tempfile = "prompt.md" takes
         # the complex-tempfile branch that re-mkdir()s the mkdtemp() dir and raises EEXIST.
@@ -2187,11 +2158,6 @@ class CLITuiMixin:
             'status-bar-session-title': 'bg:#FFD700 #1a1a2e bold',
             'input-rule': '#CD7F32',
             'image-badge': '#87CEEB bold',
-            'completion-menu': 'bg:#1a1a2e #FFF8DC',
-            'completion-menu.completion': 'bg:#1a1a2e #FFF8DC',
-            'completion-menu.completion.current': 'bg:#333355 #FFD700',
-            'completion-menu.meta.completion': 'bg:#1a1a2e #888888',
-            'completion-menu.meta.completion.current': 'bg:#333355 #FFBF00',
             'clarify-border': '#CD7F32',
             'clarify-title': '#FFD700 bold',
             'clarify-question': '#FFF8DC bold',

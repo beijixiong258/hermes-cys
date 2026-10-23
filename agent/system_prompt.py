@@ -68,9 +68,7 @@ def _resolve_platform_hint(agent: Any, platform_key: str, default_hint: str) -> 
 
 
 _TUI_EMBEDDED_PANE_CLARIFIER = (
-    " You're in its embedded terminal pane, beside the GUI chat — the user can "
-    "select your output (Option-drag on macOS, Shift-drag elsewhere) and press "
-    "Cmd/Ctrl+L to send it to the chat composer."
+    ' 你位于图形聊天旁的嵌入式终端面板。用户可用 Shift 拖选输出，按 Ctrl+L 发送到聊天输入框。'
 )
 
 
@@ -342,43 +340,18 @@ def _ambient_file_safety_profile_name() -> str:
 
 
 def _active_profile_line(agent: Any) -> str:
-    """Name the running profile so the agent doesn't conflate ``~/.hermes/skills``
-    (default) with ``~/.hermes/profiles/<active>/skills``.  Resolved from the
-    agent's OWN home first (a build thread that lost the ContextVar would
-    otherwise print "default" for a bot profile)."""
-    _agent_home_path = _agent_home(agent)
-    active_profile = _active_profile_name(agent, _ambient_file_safety_profile_name)
-    if active_profile == "default":
-        # With an explicit agent home, the default profile's data lives at the
-        # ROOT (get_hermes_home() on a bound profile session is the PROFILE dir).
-        # Without one, keep the ambient (patchable) resolution byte-identical.
-        _root_str = str(get_default_hermes_root() if _agent_home_path is not None else get_hermes_home())
-        return (
-            "Active Hermes profile: default. Other profiles (if any) live "
-            "under " + _root_str + "/profiles/<name>/. Each profile has its own "
-            "skills/, plugins/, cron/, and memories/ that affect a different "
-            "session than this one. Do not modify another profile's "
-            "skills/plugins/cron/memories unless the user explicitly directs "
-            "you to."
-        )
-    # A non-default name is only returned when the resolved home is ALREADY
-    # <root>/profiles/<name>, so the profile home is the session home itself.
-    profile_home = str(_agent_home_path) if _agent_home_path is not None else str(get_hermes_home())
-    # A non-default name is only ever returned when the resolved home is ALREADY <root>/profiles/<name> —
-    # that is exactly how both _profile_name_for_home() and _resolve_active_profile_name() derive it. So the
-    # profile home is the session home itself; appending /profiles/<name> again doubled it (#72894). The
-    # default profile's data sits at the ROOT (get_default_hermes_root()), which in ambient profile mode is
-    # NOT get_hermes_home().
-    default_root = get_default_hermes_root()
-    return (
-        f"Active Hermes profile: {active_profile}. This session reads "
-        f"and writes {profile_home}/. The default "
-        f"profile's data lives at {default_root}/skills/, {default_root}/plugins/, "
-        f"{default_root}/cron/, {default_root}/memories/ — those belong to a "
-        f"different session run from a different shell. Do NOT modify "
-        f"another profile's skills/plugins/cron/memories unless the user "
-        f"explicitly directs you to."
-    )
+    """Use the agent's own home so profile descriptions follow session scope."""
+    home = _agent_home(agent)
+    profile = _active_profile_name(agent, _ambient_file_safety_profile_name)
+    if profile == "default":
+        root = str(get_default_hermes_root() if home is not None else get_hermes_home())
+        return (f"当前 Hermes 配置档案：default。其他配置档案位于 {root}/profiles/<name>/。"
+                "每个配置档案的 skills/、plugins/、cron/、memories/ 独立对应各自会话；按用户指定的配置档案处理。")
+    profile_home = str(home) if home is not None else str(get_hermes_home())
+    root = get_default_hermes_root()
+    return (f"当前 Hermes 配置档案：{profile}，本会话读写 {profile_home}/。"
+            f"默认配置档案的数据位于 {root}/skills/、{root}/plugins/、{root}/cron/、{root}/memories/，"
+            "对应其他会话；按用户指定的配置档案处理。")
 
 
 def platform_hint(agent: Any) -> str:
@@ -439,7 +412,7 @@ def _timestamp_line(agent: Any) -> str:
     _bits = _zone_bits(now, _hermes_tz())
     _zone_suffix = f" ({', '.join(_bits)})" if _bits else ""
     _start = _session_start_like(agent, now)
-    timestamp_line = f"Conversation started: {_start.strftime('%A, %B %d, %Y')}{_zone_suffix}"
+    timestamp_line = f'''Conversation started: {_start.strftime('%Y年%m月%d日')}{_zone_suffix}'''
     # Second line (maintainer design, salvaging #96224's anchor): long-lived sessions — Bot Mode
     # forever-chats, messenger channels people never close — span many days and many compactions. A lone
     # birth date leads the model to believe it is still living in that old day. The prompt is rebuilt at
@@ -448,10 +421,10 @@ def _timestamp_line(agent: Any) -> str:
     # line costs no extra cache churn. Same-day sessions skip the second line entirely — nothing to correct,
     # and the single-line shape stays byte-identical for the day (prefix-cache safe).
     if now.strftime("%Y%m%d") != _start.strftime("%Y%m%d"):
-        timestamp_line += (f"\nToday's date (as of the last context rebuild): {now.strftime('%A, %B %d, %Y')} "
-                           "— trust this over the start date for what day it is now; query tools for exact time.")
+        timestamp_line += (f'''
+最近一次上下文重建时的日期：{now.strftime('%Y年%m月%d日')}。判断今天是哪一天以此为准，不以会话开始日期为准；准确时间通过工具查询。''')
     if getattr(agent, "_bot_chat_timeless_prompt", False):
-        timestamp_line = f"Timezone: {', '.join(_bits)}" if _bits else ""
+        timestamp_line = f'''时区：{', '.join(_bits)}''' if _bits else ""
     trailer = (("Session ID", agent.session_id if agent.pass_session_id else None), ("Model", agent.model),
                ("Provider", agent.provider), ("Platform", agent.platform))
     return timestamp_line + "".join(f"\n{label}: {value}" for label, value in trailer if value)
@@ -530,10 +503,7 @@ def _alibaba_identity_part(agent: Any) -> List[str]:
         return []
     _model_short = agent.model.rsplit("/", 1)[-1]
     return [
-        f"You are powered by the model named {_model_short}. "
-        f"The exact model ID is {agent.model}. "
-        f"When asked what model you are, always answer based on this information, "
-        f"not on any model name returned by the API."
+        f'''当前模型名为 {_model_short}，完整模型 ID 为 {agent.model}。用户询问模型身份时，以此信息回答，不使用 API 返回的其他模型名。'''
     ]
 
 

@@ -841,10 +841,10 @@ def _get_continuation_prompt(is_partial_stub: bool, dropped_tools: Optional[List
 
 # Codex/Responses turns that returned only internal reasoning: a bare retry would be
 # byte-identical, so the model repeats it.
+_LEGACY_CODEX_INCOMPLETE_NUDGE = '[System: Your previous response contained only internal reasoning and never produced a visible answer or tool call. Do not keep thinking. Produce your final answer as plain text now (or make the tool call you were planning).]'
+
 _CODEX_INCOMPLETE_NUDGE = (
-    "[System: Your previous response contained only internal reasoning and never produced a "
-    "visible answer or tool call. Do not keep thinking. Produce your final answer as plain text "
-    "now (or make the tool call you were planning).]"
+    '[System: 上一条回复只有内部推理，没有可见回答或工具调用。现在请直接给出最终文字回答，或发起正在计划的工具调用。]'
 )
 
 

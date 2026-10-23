@@ -509,51 +509,23 @@ def _build_top_level_description(*, independent_completions=None) -> str:
     # vocabulary); model_tools session-filters the list to tools the session has.
     if orchestration_available:
         restrictions_rule = (
-            "- Children cannot call clarify, memory, or cronjob.\n"
-            f"- Children can themselves delegate while depth remains (max_spawn_depth={_get_max_spawn_depth()}); the "
-            "runtime derives this from depth automatically.\n"
+            "- 子智能体不能调用 clarify、memory、cronjob_manage。\n"
+            f"- 尚有可用层级时，子智能体可继续委派；max_spawn_depth={_get_max_spawn_depth()}，权限由运行时按层级自动确定。\n"
         )
     else:
-        restrictions_rule = "- Children cannot call delegate_task, clarify, memory, or cronjob.\n"
+        restrictions_rule = "- 子智能体不能调用 delegate_task、clarify、memory、cronjob_manage。\n"
     from tools.delegate_tool_config import _get_independent_completions
 
     if independent_completions is None:
         independent_completions = _get_independent_completions()
     delivery = (
-        "each ungrouped task / `group` returns on its own"
-        if independent_completions else "one message per call"
+        "每个未分组任务或 group 分别返回"
+        if independent_completions else "每次调用合并返回一条消息"
     )
     return _DESCRIPTION_HEAD.format(delivery=delivery) + restrictions_rule + _DESCRIPTION_TAIL
 
-_DESCRIPTION_HEAD = (
-    "Spawn subagents in isolated contexts; each gets its own conversation, terminal session, and toolset, and only its "
-    "final summary returns to you. Pass every task in `tasks` — one entry spawns one subagent, several run in parallel "
-    "(limit in the tasks description).\n\n"
-    "Runs in the background: dispatch returns immediately with live transcript paths, and the call's results re-enter "
-    "the conversation as a new message when its subagents finish ({delivery}). Results are delivered only "
-    "BETWEEN your turns: finish whatever does not depend on them, then give a one-line status and END YOUR TURN. Never "
-    "wait or poll on transcripts, artifact files, or CI for a child. "
-    "While children run, `action` (list/steer/stop) controls them live — steer when a transcript shows a "
-    "child drifting.\n\n"
-    "USE FOR: reasoning-heavy subtasks, work that would flood your context with intermediate data, or independent "
-    "parallel workstreams.\n"
-    "DO NOT USE FOR (use these instead):\n"
-    "- Mechanical multi-step work with no reasoning needed -> execute_code\n"
-    "- A single tool call -> call the tool directly\n"
-    "- Tasks needing user interaction -> subagents cannot ask questions\n"
-    "- Durable work that must survive this session -> cronjob or terminal(background=True, notify=True); /stop, /new, "
-    "or process exit discards running subagents.\n\n"
-    "RULES:\n"
-    "- Children know nothing of this conversation: pass everything needed via 'context', including any required "
-    "output language, tone, or style (e.g. \"respond in Chinese\").\n"
-    "- Child summaries are SELF-REPORTS, not verified facts: a child claiming \"uploaded successfully\" or "
-    "\"file written\" may be wrong. For external side effects (uploads, remote writes, publishing), require a "
-    "verifiable handle (URL, ID, absolute path) and verify it yourself before telling the user the operation "
-    "succeeded.\n"
-)
-_DESCRIPTION_TAIL = (
-    "- Children inherit the parent model unless pinned via delegation.provider / delegation.model in config.yaml."
-)
+_DESCRIPTION_HEAD = "创建上下文隔离的子智能体，每个拥有独立对话、终端和工具集，只将最终摘要返回给你。所有任务放入 tasks 数组，一项对应一个子智能体，多项可并行，数量上限见 tasks 描述。\n\n后台运行，派发后立即返回实时记录路径，完成结果作为新消息进入会话（{delivery}）。结果只在你的轮次之间投递：先完成不依赖它们的工作，再简述状态并结束本轮，不等待或轮询子任务的记录、文件或 CI。运行期间可用 action 的 list、steer、stop 查看、纠正或停止子任务。\n\n适用于推理密集、会产生大量中间数据或互不依赖的工作。单次工具操作直接调用相应工具；机械处理使用现有工具或脚本；需要用户交互的任务由主智能体处理。需跨会话存活的工作使用定时任务或 terminal(background=True, notify=True)，因为 /stop、/new 或进程退出会结束子智能体。\n\n通过 context 提供所需背景，包括语言、语气和格式要求。子智能体的摘要是执行者自述；涉及上传、远程写入或发布时，要求返回 URL、编号或绝对路径，并核验后再向用户报告成功。\n"
+_DESCRIPTION_TAIL = "- 子智能体默认继承父智能体的模型，也可通过 config.yaml 的 delegation.provider / delegation.model 指定。"
 
 def _build_tasks_param_description() -> str:
     """Compose the 'tasks' parameter description with current concurrency limit."""
@@ -562,10 +534,8 @@ def _build_tasks_param_description() -> str:
     except Exception:
         max_children = _DEFAULT_MAX_CONCURRENT_CHILDREN
     return (
-        f"The task(s), up to {max_children} in parallel for this user (set "
-        "via delegation.max_concurrent_children). Each entry spawns one "
-        "subagent with isolated context and terminal session; a single task "
-        "is a one-entry array. Required when spawning."
+        f"任务数组，最多并行 {max_children} 项，由 delegation.max_concurrent_children 配置。"
+        "每项创建具有独立上下文和终端的子智能体；单个任务也使用仅含一项的数组。创建子任务时必填。"
     )
 
 def _build_dynamic_schema_overrides() -> dict:
@@ -599,8 +569,7 @@ DELEGATE_TASK_SCHEMA = {
     # _build_dynamic_schema_overrides() so the model sees the user's actual max_concurrent_children / max_spawn_depth.
     # Lazy (not at import) so cli.CLI_CONFIG isn't forced to load before the test conftest redirects HERMES_HOME.
     "description": (
-        "Spawn one or more subagents in isolated contexts. "
-        "Description is rebuilt at every get_definitions() call to reflect the user's current delegation limits."
+        "创建一个或多个上下文隔离的子智能体；每次读取工具定义时按当前委派限制生成说明。"
     ),
     "parameters": {
         "type": "object",
@@ -617,50 +586,38 @@ DELEGATE_TASK_SCHEMA = {
                     "properties": {
                         "goal": _p(
                             "string",
-                            "What this subagent should accomplish. Be specific and self-contained — it knows "
-                            "nothing about your conversation history.",
+                            "该子智能体应完成的目标。描述具体且自足，因为它看不到当前对话历史。",
                         ),
                         "context": _p(
                             "string",
-                            "Background THIS child needs: file paths, error messages, constraints. Each child "
-                            "sees only its own context — repeat shared background in every task that needs it.",
+                            "该子智能体需要的背景，包括文件路径、错误信息和约束。每个子智能体只看到自己的上下文；共用背景须分别写入相关任务。",
                         ),
                         "output_schema": _p(
                             "object",
-                            "Optional JSON Schema this child's final answer must validate against (told to the "
-                            "child up front; parent validates with one bounded correction retry; result gains "
-                            "schema_valid, plus schema_errors on failure). Keep it forgiving — require only "
-                            "fields you will read.",
+                            "可选，约束该子智能体最终回复的 JSON Schema。任务开始时提供，父智能体验证并最多要求修正一次；结果附带 schema_valid，失败时还附带 schema_errors。只要求真正需要读取的字段。",
                         ),
                         "group": _p(
                             "string",
-                            "Optional result-delivery bucket within this call (only when delegation.independent_completions "
-                            "is enabled; otherwise the whole call returns as one message). Tasks sharing a group return "
-                            "together in ONE message; ungrouped tasks return individually as each finishes. This does not "
-                            "order execution; if B needs A's output, dispatch B after A returns.",
+                            "可选，本次调用中的结果分组，仅 delegation.independent_completions 开启时有效；"
+                            "否则本次调用合并返回一条消息。同组任务完成后合并返回，未分组任务分别返回。"
+                            "分组不控制执行顺序；B 依赖 A 时，应等 A 返回后再派发 B。",
                         ),
                     },
                     "required": ["goal"],
                 },
-                "description": "(rebuilt at get_definitions() time)",
+                "description": "读取工具定义时按当前配置生成。",
             },
             # `background` (bool) is also accepted — DEPRECATED, ignored: top-level
             # delegations always run in the background. Unadvertised; do not re-add.
             "action": _p(
                 "string",
-                "Default 'spawn'. Live control of running children: "
-                "'list' = ids/goals/status/transcripts; 'steer' = queue "
-                "course-correction text into one child (subagent_id + "
-                "message) without stopping it; 'stop' = end one child "
-                "early (subagent_id; partial result still returns). "
-                "Control actions return immediately; goal/tasks are ignored unless spawning.",
+                "默认 spawn。list 返回运行中子智能体的编号、目标、状态及记录；steer 用 subagent_id 和 message 追加纠正指令，不中止执行；stop 按 subagent_id 提前停止，仍返回部分结果。控制操作立即返回，仅 spawn 使用 goal 或 tasks。",
                 enum=["spawn", "list", "steer", "stop"],
             ),
-            "subagent_id": _p("string", "Target for action='steer'/'stop' (ids from the spawn response or action='list')."),
+            "subagent_id": _p("string", "steer 或 stop 的目标编号，取自创建结果或 action='list'。"),
             "message": _p(
                 "string",
-                "For action='steer': the course correction, appended to "
-                "the child's next tool result mid-run. Be directive and specific.",
+                "steer 使用的具体纠正指令，在子智能体执行途中追加到下一条工具结果。",
             ),
         },
         "required": [],

@@ -155,16 +155,7 @@ from tools.environments.base import EnvironmentConnectionError
 
 
 # Tool description for LLM
-TERMINAL_TOOL_DESCRIPTION = """Execute shell commands. The host OS, shell, and terminal backend are stated in your environment section — write commands for THAT platform. Filesystem, current working directory, and exported environment variables persist between calls.
-
-Do NOT use cat/head/tail (use read_file), grep/rg/find/ls (use search_files), sed/awk (use patch), or echo/heredoc file creation (use write_file). Reserve terminal for: builds, installs, git, processes, scripts, network, package managers — anything that needs a shell. Output is auto-truncated with the full text saved to a file — never pipe through tail/head to shorten it.
-Environment state persists: activate a virtualenv or export variables once per session, not before every command.
-
-Foreground (default): returns INSTANTLY when the command finishes, even with a high timeout — set timeout generously for long builds.
-Background: set background=true (returns a session_id); add notify=true for bounded tasks, leave silent only for servers/daemons that never exit. After starting a server, verify readiness with a health check in a separate call (no blind sleep loops); manage with process(action="poll"/"wait").
-Working directory: use 'workdir' for per-command cwd; when a command changes the session cwd (cd, pushd), trust the result's "cwd" field instead of prefixing every command with 'cd'.
-PTY: pty=true + background=true for interactive CLIs (they hang without a terminal); drive them with process(action="write"/"submit"). Local backend only.
-"""
+TERMINAL_TOOL_DESCRIPTION = "执行终端命令，依据环境说明中的操作系统、命令解释器和后端选择语法。文件系统、当前目录和已导出的环境变量在调用之间保留。\n\n读取、搜索、修改及创建文件优先使用 read_file、search_files、patch、write_file。terminal 用于构建、安装、Git、进程、脚本、网络和包管理。输出过长时自动截断并保存全文路径，无需额外用 head 或 tail 缩短。虚拟环境和环境变量每个会话设置一次即可。\n\n前台调用在命令完成后立即返回，长任务可设置充足的 timeout。后台执行设 background=true，有明确结束点的任务加 notify=true；持续运行的服务可不通知。启动服务后另行检查就绪状态，不盲目循环等待；用 process_manage 的 poll 或 wait 管理。workdir 指定本次命令目录；cd 或 pushd 改变会话目录后，以结果中的 cwd 为准。交互式 CLI 使用 pty=true 和 background=true，再用 process_manage 的 write 或 submit 输入，仅本地后端支持。"
 
 # Environment lifecycle state.
 _active_environments: Dict[str, Any] = {}
@@ -1262,29 +1253,29 @@ TERMINAL_SCHEMA = {
         "properties": {
             "command": {
                 "type": "string",
-                "description": "The shell command to execute"
+                "description": "要执行的终端命令。"
             },
             "background": {
                 "type": "boolean",
-                "description": "Run in the background, returning a session_id. Pair with notify=true for anything with a defined end (tests, builds, deploys) — without it the process runs silently. Only servers/watchers/daemons that never exit should stay silent. Short commands: prefer foreground with a generous timeout.",
+                "description": "后台运行并返回 session_id。有明确结束点的任务（如测试、构建、部署）配合 notify=true；持续运行的服务、监视器或守护进程可保持静默。短命令优先前台执行并设置充足超时。",
                 "default": False
             },
             "timeout": {
                 "type": "integer",
-                "description": f"Max seconds to wait (default: 180, foreground max: {FOREGROUND_MAX_TIMEOUT}). Returns INSTANTLY when command finishes — set high for long tasks, you won't wait unnecessarily. A foreground timeout above {FOREGROUND_MAX_TIMEOUT}s runs the command as a tracked background process with notify_on_complete=true instead (the result says so; do not re-run it).",
+                "description": f"最长等待秒数，默认 180，前台最大 {FOREGROUND_MAX_TIMEOUT}。命令提前完成即返回。超过 {FOREGROUND_MAX_TIMEOUT} 秒时会改为可跟踪的后台进程并开启 notify_on_complete，结果中会说明，无需重复运行。",
                 "minimum": 1
             },
             "workdir": {
                 "type": "string",
-                "description": "Working directory for this command (absolute path). Defaults to the session working directory."
+                "description": "本次命令的绝对工作目录，默认使用会话工作目录。"
             },
             "pty": {
                 "type": "boolean",
-                "description": "With background=true: run in a pseudo-terminal for interactive CLI tools (Codex, Claude Code, Python REPL). Local backend only. Default: false.",
+                "description": "配合 background=true，为交互式 CLI（如 Codex、Claude Code、Python REPL）分配伪终端；仅本地后端支持，默认 false。",
                 "default": False
             },
             "notify": {
-                "description": "With background=true: notify=true fires exactly one notification when the process exits (the right choice for nearly every bounded task — builds, tests, deploys). notify=['pattern', ...] instead notifies when a line matches a pattern — ONLY for one-shot readiness signals on processes that never exit (e.g. ['Application startup complete']); rate-limited and auto-disabled if it over-fires. Omit for silent daemons.",
+                "description": "background=true 时，notify=true 在进程退出后通知一次，适合构建、测试、部署等有明确终点的任务。notify=['pattern', ...] 在输出行匹配模式时通知，仅用于长期进程的一次性就绪信号，如 ['Application startup complete']；触发过频会限流并自动关闭。省略时保持静默。",
                 "anyOf": [
                     {"type": "boolean"},
                     {"type": "array", "items": {"type": "string"}}

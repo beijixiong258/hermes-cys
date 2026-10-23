@@ -451,17 +451,17 @@ from tools.registry import registry, tool_error
 
 WEB_SEARCH_SCHEMA = {
     "name": "web_search",
-    "description": "Search the web for information. Returns up to 5 results by default with titles, URLs, and descriptions. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
+    "description": "搜索网络信息，默认最多返回 5 项，包含标题、URL 和描述。查询原样传给配置的后端；后端支持时可使用 site:domain、filetype:pdf、intitle:word、-term 和带双引号的精确短语等语法。",
     "parameters": {
         "type": "object",
         "properties": {
             "query": {
                 "type": "string",
-                "description": "The search query to look up on the web. You may include backend-supported operators such as site:example.com, filetype:pdf, intitle:word, -term, or \"exact phrase\"."
+                "description": "网络搜索词，可包含后端支持的 site:example.com、filetype:pdf、intitle:word、-term 或带双引号的精确短语。"
             },
             "limit": {
                 "type": "integer",
-                "description": "Maximum number of results to return. Defaults to 5.",
+                "description": "最多返回的结果数，默认 5。",
                 "minimum": 1,
                 "maximum": 100,
                 "default": 5
@@ -473,19 +473,19 @@ WEB_SEARCH_SCHEMA = {
 
 WEB_EXTRACT_SCHEMA = {
     "name": "web_extract",
-    "description": "Extract content from web page URLs. Returns clean page content in markdown/text (no LLM summarization — fast). Also works with PDF URLs (arxiv papers, documents) — pass the PDF link directly. Pages within the char budget (default 15000) return whole; larger pages return a head+tail window with a footer telling you the full text's saved file path and the read_file call to page through the omitted middle. Inline images appear as [IMAGE: alt] placeholders; real image URLs are kept as links. If a URL fails or times out, use the browser tool instead.",
+    "description": "从 URL 提取干净的网页正文，返回 Markdown 或文本，不调用 LLM 摘要。也支持 PDF 链接，如 arXiv 论文。默认每页预算为 15000 字符；超出时返回头尾片段，并在末尾给出全文保存路径和用 read_file 读取中间内容的方法。内嵌图片显示为 [IMAGE: alt] 占位符，真实图片 URL 保留为链接。提取失败或超时时尝试浏览器工具。",
     "parameters": {
         "type": "object",
         "properties": {
             "urls": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "List of URLs to extract content from (max 5 URLs per call)",
+                "description": "要提取的 URL 列表，每次最多 5 个。",
                 "maxItems": 5
             },
             "char_limit": {
                 "type": "integer",
-                "description": "Optional per-page character budget sent back (default 15000). Pages larger than this are head+tail truncated with the full text stored to disk. Raise it when you need more of a long page inline.",
+                "description": "可选，每页返回的字符预算，默认 15000。超出时返回头尾片段并将全文保存到文件；需要更多正文时可提高此值。",
                 "minimum": 2000
             }
         },

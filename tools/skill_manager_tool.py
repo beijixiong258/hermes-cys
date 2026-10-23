@@ -785,36 +785,28 @@ SKILL_MANAGE_SCHEMA = {
     # array. The legacy flat shape (top-level action/name/content/...) is still
     # ACCEPTED for old transcripts and staged-write replay, but not advertised.
     "description": (
-        "Create, update, or delete skills — your procedural memory for "
-        "recurring task types. The call is an operations array (a single "
-        "edit is a list of one); it applies atomically — any failure rolls "
-        "every touched skill back. Ops: create (full SKILL.md; lands in "
-        f"{_display_create_dir()}; must precede that skill's other "
-        "ops), patch (targeted old_string/new_string fix — preferred; "
-        "content alone REPLACES the whole file, read it via skill_view() "
-        "first), write_file/remove_file (supporting files), delete (sole "
-        "op only). Existing skills are modified wherever they live. Keep "
-        "the description's first 57 chars a self-contained trigger: 'Use "
-        "when <trigger>. <one-line behavior>.' Write lessons, not logs: "
-        "imperative rule + why, no PR numbers/dates/incident narration, one "
-        "rule per lesson, references/ named by topic (extend before adding). "
-        "skill_view() shows format conventions."
+        "创建、修改或删除技能，用于保存反复出现的任务流程。所有操作放入 operations 数组，"
+        "单项操作也使用数组；整批原子执行，任一失败则回滚本次全部修改。"
+        f"create 提供完整 SKILL.md，保存到 {_display_create_dir()}，并须先于同一技能的其他操作；"
+        "patch 优先用 old_string/new_string 定点修改，仅传 content 会覆盖整份文件，须先用 skill_view() 读取；"
+        "write_file/remove_file 管理辅助文件；delete 必须单独调用。已有技能在原位置修改。"
+        "描述前 57 字符应完整说明触发条件和行为，例如“当……时使用，执行……”。"
+        "经验写成简洁规则并说明原因，不记录 PR 编号、日期或事件经过；每条只讲一个经验，"
+        "references/ 按主题命名，优先扩展已有文件。格式约定见 skill_view()。"
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "operations": {
                 "type": "array",
-                "description": "Ordered ops; each names its target skill.",
+                "description": "按顺序执行的操作，每项指定目标技能。",
                 "items": {
                     "type": "object",
                     "properties": {
                         "name": {
                             "type": "string",
                             "description": (
-                                "Skill name (lowercase, hyphens/underscores, "
-                                "max 64 chars); an existing skill's name "
-                                "unless creating."
+                                "技能名称，仅用小写字母、连字符或下划线，最长 64 字符；除创建外须指定已有技能。"
                             )
                         },
                         "action": {
@@ -824,43 +816,36 @@ SKILL_MANAGE_SCHEMA = {
                         "content": {
                             "type": "string",
                             "description": (
-                                "Full SKILL.md text (YAML frontmatter + "
-                                "markdown body) for create, or a full "
-                                "rewrite on patch."
+                                "create 使用的完整 SKILL.md，包含 YAML 元数据和 Markdown 正文；patch 时提供此项表示整文件重写。"
                             )
                         },
                         "category": {
                             "type": "string",
-                            "description": "Optional category subdir for create (e.g. 'devops')."
+                            "description": "可选，创建时使用的分类子目录，如 devops。"
                         },
                         # patch args: same fuzzy-matching semantics as the
                         # `patch` tool — teach only skill-specific facts here.
                         "old_string": {
                             "type": "string",
-                            "description": "Text to find (patch; same matching semantics as the patch tool)."
+                            "description": "patch 要查找的原文，匹配规则与 patch 工具相同。"
                         },
                         "new_string": {
                             "type": "string",
-                            "description": "Replacement (patch); empty string deletes the match."
+                            "description": "patch 的替换文本，空字符串表示删除匹配内容。"
                         },
                         "replace_all": {
                             "type": "boolean",
-                            "description": "patch: replace all occurrences (default false)."
+                            "description": "patch 是否替换全部匹配项，默认 false。"
                         },
                         "file_path": {
                             "type": "string",
                             "description": (
-                                "Path RELATIVE to the skill's own directory, "
-                                "e.g. 'references/api.md' — no leading slash, "
-                                "never absolute. write_file/remove_file: "
-                                "required; first segment references/, "
-                                "templates/, scripts/, or assets/. patch: "
-                                "optional (default SKILL.md)."
+                                "相对于该技能目录的路径，如 references/api.md，不带开头斜杠，不能为绝对路径。write_file 或 remove_file 必填，且位于 references/、templates/、scripts/ 或 assets/；patch 可省略，默认为 SKILL.md。"
                             )
                         },
                         "file_content": {
                             "type": "string",
-                            "description": "Content for write_file."
+                            "description": "write_file 要写入的内容。"
                         }
                     },
                     "required": ["name", "action"]

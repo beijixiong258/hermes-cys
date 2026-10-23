@@ -27,16 +27,16 @@ def _truncate(text: str, limit: int) -> str:
 
 
 _COMMIT_INSTRUCTIONS = (
-    "You write git commit messages. Given a diff of staged changes, write ONE concise Conventional Commits "
-    "message describing what the change does and why.\n"
-    "Rules:\n"
-    "- Subject line: type(scope): summary — imperative mood, lower-case, no trailing period, ≤ 72 "
-    "characters. Types: feat, fix, refactor, perf, docs, test, build, chore, style, ci.\n"
-    "- Omit the scope if it isn't obvious.\n"
-    "- Add a short body (wrapped at ~72 cols) ONLY when the change needs explanation; skip it for "
-    "small/obvious changes.\n"
-    "- Describe the actual change, never restate the diff line-by-line.\n"
-    "- Return ONLY the commit message text — no quotes, no markdown fences, no preamble."
+    (
+        '你负责生成 Git 提交说明。根据暂存差异，写一条简洁的 Conventional Commits 消息，说明改了什么以及原因。\n'
+        '规则：\n'
+        '- 标题格式为 type(scope): summary，使用祈使语气，小写英文，无句末句号，最多 72 '
+        '字符。类型：feat、fix、refactor、perf、docs、test、build、chore、style、ci。\n'
+        '- scope 不明确时省略。\n'
+        '- 只有确实需要解释时才加简短正文，每行约 72 字符；小改动省略。\n'
+        '- 描述实际变化，不逐行复述差异。\n'
+        '- 只返回提交说明，不加引号、Markdown 围栏或前言。'
+    )
 )
 
 

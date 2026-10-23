@@ -222,23 +222,14 @@ TODO_SCHEMA = {
     "name": "todo_list",
     "description": (
         # See #95681.
-        "Track a task list for multi-step work (3+ steps). Use for complex tasks "
-        "with 3+ steps or when the user provides multiple tasks. "
-        "For 'all N items' tasks, enumerate every instance as its own checklist "
-        "item so none are silently dropped. "
-        "Call with no parameters to read the current list.\n"
-        "List order is priority. Only ONE item in_progress at a time. "
-        "Break large phases into subtasks via parent. "
-        "Mark an item completed only after the work is verified done, never "
-        "based on intent. If something fails, cancel it and add a revised "
-        "item. Always returns the full current list."
+        "跟踪三步以上或包含多个任务的工作。要求处理全部 N 项时，为每项建立独立清单，避免遗漏。无参数调用可读取当前列表。\n\n列表顺序代表优先级，同时只能有一项 in_progress；大阶段通过 parent 拆为子任务。核实完成后才标为 completed，不能仅凭计划标记。失败时取消原项并补充修订项。每次返回完整列表。"
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "todos": {
                 "type": "array",
-                "description": "Task items to write.",
+                "description": "要写入的任务项。",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -247,7 +238,7 @@ TODO_SCHEMA = {
                         },
                         "content": {
                             "type": "string",
-                            "description": "Task description"
+                            "description": "任务描述。"
                         },
                         "status": {
                             "type": "string",
@@ -255,7 +246,7 @@ TODO_SCHEMA = {
                         },
                         "parent": {
                             "type": "string",
-                            "description": "Optional id of another item, making this a nested subtask. Omit for top-level."
+                            "description": "可选，父任务编号；省略时为顶层任务。"
                         }
                     },
                     "required": ["id", "content", "status"]
@@ -264,8 +255,7 @@ TODO_SCHEMA = {
             "merge": {
                 "type": "boolean",
                 "description": (
-                    "true: update existing items by id, add new ones. "
-                    "false (default): replace the entire list with a fresh plan."
+                    "true 按 id 更新已有项并加入新项；false（默认）用新计划替换整个列表。"
                 ),
                 "default": False
             }

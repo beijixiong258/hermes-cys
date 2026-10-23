@@ -525,10 +525,10 @@ _PROJECT_SCAN_SOURCE = "project-local"
 _PROJECT_QUARANTINE_CACHE: Dict[str, bool] = {}  # skill_dir -> quarantined
 
 
-def is_quarantined_project_skill(skill_md) -> bool:
+def is_quarantined_project_skill(skill_md, *, persist_cache: bool = True) -> bool:
     """True when a project skill's scan verdict is ``dangerous``. Fail-closed: a
     scanner crash or missing scanner quarantines the skill. Scans
-    unconditionally — non-project callers should not call this."""
+    unconditionally — non-project callers should not call this. Inspection skips disk caching."""
     skill_dir = Path(skill_md).parent
     try:
         key = str(skill_dir.resolve())
@@ -537,10 +537,13 @@ def is_quarantined_project_skill(skill_md) -> bool:
     if key in _PROJECT_QUARANTINE_CACHE:
         return _PROJECT_QUARANTINE_CACHE[key]
     try:
-        from tools.skills_guard import scan_skill_cached
-        from hermes_constants import get_hermes_home
-        cache_dir = get_hermes_home() / "cache" / "project_skill_scans"
-        result, _prov = scan_skill_cached(skill_dir, source=_PROJECT_SCAN_SOURCE, cache_dir=cache_dir)
+        from tools.skills_guard import scan_skill, scan_skill_cached
+        if persist_cache:
+            from hermes_constants import get_hermes_home
+            cache_dir = get_hermes_home() / "cache" / "project_skill_scans"
+            result, _prov = scan_skill_cached(skill_dir, source=_PROJECT_SCAN_SOURCE, cache_dir=cache_dir)
+        else:
+            result = scan_skill(skill_dir, source=_PROJECT_SCAN_SOURCE)
         quarantined = result.verdict == "dangerous"
         if quarantined:
             logger.warning("Project skill quarantined (verdict=dangerous): %s — %s", skill_dir, result.summary)

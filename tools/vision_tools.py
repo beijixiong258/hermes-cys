@@ -827,20 +827,18 @@ VISION_ANALYZE_SCHEMA = {
         # Dieted (#95681): routing mechanics (native attach vs aux-model text fallback) removed — the route
         # is automatic and the native path's own tool result says "you can see it natively now"; the schema
         # doesn't need to predict plumbing.
-        "Load an image into the conversation so you can see it. Call it "
-        "any time the user references an image — then answer from what "
-        "you see."
+        "将图片加载到对话中供你查看。用户提及图片时调用，再依据实际看到的内容回答。"
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "image_url": {
                 "type": "string",
-                "description": "Image URL (http/https), local file path, or data: URL to load."
+                "description": "要加载的 HTTP(S) 图片 URL、本地文件路径或 data: URL。"
             },
             "question": {
                 "type": "string",
-                "description": "Your question or request about the image."
+                "description": "针对图片的问题或处理要求。"
             },
             "region": {
                 "type": "array",
@@ -848,11 +846,7 @@ VISION_ANALYZE_SCHEMA = {
                 "minItems": 4,
                 "maxItems": 4,
                 "description": (
-                    "Optional [x1, y1, x2, y2] crop in ORIGINAL-image pixel "
-                    "coordinates, applied before any downscaling — the crop "
-                    "keeps full resolution. Load the full image first, then "
-                    "re-call with a region to zoom into small text or fine "
-                    "detail."
+                    "可选，用原图像素坐标 [x1, y1, x2, y2] 指定裁剪区域，在缩小前执行并保留完整分辨率。先加载全图，再指定区域放大小字或细节。"
                 )
             }
         },

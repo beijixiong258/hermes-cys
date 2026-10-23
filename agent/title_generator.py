@@ -40,28 +40,30 @@ MAX_DERIVED_TITLE_CHARS = 48
 _MAX_TITLE_WORDS = 12
 
 _TITLE_PROMPT_TEMPLATE = (
-    "You name chat sessions. Given the user's opening message, write a title "
-    "that lets them find this conversation again in a list.\n\n"
-    "Rules:\n"
-    "- 3 to 7 words, sentence case (capitalize only the first word and proper nouns).\n"
-    "- Name what the user wants DONE, not that they asked a question.\n"
-    "- Keep technical terms, filenames, numbers, and error codes exact.\n"
-    "- Drop filler words: the, this, my, a, an.\n"
-    "- No trailing punctuation, no quotes, no tool names, no 'Title:' prefix.\n"
-    "- Never answer the message. Name it.\n"
-    "- Always produce something, even for a bare greeting.\n"
-    "__LANGUAGE_RULE__\n"
-    'Good: {"title": "Fix login button on mobile"}\n'
-    'Good: {"title": "Postgres connection pool exhaustion"}\n'
-    'Good: {"title": "Friendly greeting"}\n'
-    'Too vague: {"title": "Code changes"}\n'
-    'Too long: {"title": "Investigate and fix the issue where the login button '
-    'does not respond on mobile devices"}\n\n'
-    'Reply with JSON only: {"title": "..."}'
+    (
+        '你负责给聊天命名。根据用户开场消息，写一个方便用户在列表里重新找到本次对话的标题。\n'
+        '\n'
+        '规则：\n'
+        '- 简短，约 3 至 7 个词；英文仅首词和专有名词首字母大写。\n'
+        '- 标题说明用户要完成什么，不只是描述“提出了问题”。\n'
+        '- 技术术语、文件名、数字和错误码准确保留。\n'
+        '- 去掉无意义的填充词。\n'
+        '- 不加句末标点、引号、工具名或“标题：”前缀。\n'
+        '- 不回答消息，只给它命名。\n'
+        '- 即使只是问候，也生成标题。\n'
+        '__LANGUAGE_RULE__\n'
+        '合适：{"title": "修复移动端登录按钮"}\n'
+        '合适：{"title": "Postgres 连接池耗尽"}\n'
+        '合适：{"title": "友好问候"}\n'
+        '太笼统：{"title": "代码修改"}\n'
+        '太长：{"title": "调查并修复用户在移动设备上按登录按钮却没有响应的问题"}\n'
+        '\n'
+        '只回复 JSON：{"title": "..."}'
+    )
 )
 
-_LANGUAGE_RULE_MATCH_USER = "- Write the title in the same language as the user's message."
-_LANGUAGE_RULE_PINNED = "- Write the title in {language}."
+_LANGUAGE_RULE_MATCH_USER = '- 使用与用户消息相同的语言编写标题。'
+_LANGUAGE_RULE_PINNED = '- 使用 {language} 编写标题。'
 
 # Constrains the response to a single title field ("model answered instead of titling" failure class).
 _TITLE_RESPONSE_FORMAT = {

@@ -7,6 +7,7 @@ hooks/middleware) plus registry pass-throughs.
 """
 
 import os
+from copy import deepcopy
 import json
 import re
 import asyncio
@@ -391,18 +392,18 @@ def _rewrite_delegate_task(td: Dict[str, Any], available: set) -> Optional[Dict[
         return td
     fn = td.get("function", {})
     desc = fn.get("description", "")
-    for full, self_named in (("delegate_task, clarify, memory, or cronjob", True), ("clarify, memory, or cronjob", False)):
+    for full, self_named in (("delegate_task、clarify、memory、cronjob_manage", True), ("clarify、memory、cronjob_manage", False)):
         if full in desc:
             break
     else:
         return td
     if blocked_present:
         names = (["delegate_task"] if self_named else []) + blocked_present
-        replacement = " or ".join(names) if len(names) <= 2 else ", ".join(names[:-1]) + ", or " + names[-1]
+        replacement = "、".join(names)
         desc = desc.replace(full, replacement)
     else:
         # Both variants end at the following newline.
-        start = desc.find("- Children cannot call " + full)
+        start = desc.find("- 子智能体不能调用 " + full)
         if start != -1:
             desc = desc[:start] + desc[desc.index("\n", start) + 1:]
     return {**td, "function": {**fn, "description": desc}}
@@ -618,6 +619,7 @@ def _emit_post_tool_call_hook(
     turn_id: Optional[str] = None, api_request_id: Optional[str] = None, duration_ms: int = 0,
     status: Optional[str] = None, error_type: Optional[str] = None, error_message: Optional[str] = None,
     middleware_trace: Optional[List[Dict[str, Any]]] = None,
+    execution_context: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Emit the ``post_tool_call`` observer hook; gated on has_hook, and ok/error
     fields are derived from the result only past that gate when status is None."""
@@ -629,10 +631,15 @@ def _emit_post_tool_call_hook(
             return
         if status is None:
             status, error_type, error_message = _tool_result_observer_fields(function_name, result)
+        if execution_context is None:
+            from tools.tool_execution_context import active_execution_context
+            execution_context = active_execution_context(
+                function_name, function_args, _CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id).hook_kwargs())
         invoke_hook(
             "post_tool_call", tool_name=function_name, args=function_args, result=result,
             **_CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id).hook_kwargs(),
             duration_ms=duration_ms, status=status, error_type=error_type, error_message=error_message,
+            execution_context=deepcopy(execution_context),
             middleware_trace=list(middleware_trace or []),
         )
     except Exception as _hook_err:
@@ -695,26 +702,37 @@ def _apply_request_middleware(
 
 
 def _pre_dispatch_guards(function_name: str, function_args: Dict[str, Any], skip_pre_tool_call_hook: bool,
-                         ids: _CallIds, middleware_trace: List[Dict[str, Any]],
+                         ids: _CallIds, middleware_trace: List[Dict[str, Any]], execution_context: Optional[dict] = None,
                          ) -> Tuple[Dict[str, Any], Optional[Tuple[Any, str, Optional[str]]]]:
     """Plugin pre_tool_call hook, then ACP edit approval.
 
     ``(args, None)`` to proceed (args possibly plugin-modified), or
     ``(args, (result, error_type, error_message))`` when blocked.
     """
-    # pre_tool_call fires exactly once per execution: one invoke_hook pass yields
-    # both the block message and modified args. skip=True: caller already fired it.
+    from tools.tool_execution_context import prepare_tool_execution
+    function_args, prepared_context = prepare_tool_execution(
+        function_name, function_args, task_id=ids.task_id or "", session_id=ids.session_id or "")
+    if execution_context is not None:
+        execution_context.clear()
+        execution_context.update(prepared_context)
+    # The outer agent path already reviewed these exact arguments.
     if not skip_pre_tool_call_hook:
         block_message: Optional[str] = None
         try:
             from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
             block_message, modified_args = _dispatch_pre_tool_call_hooks(
                 function_name, function_args, middleware_trace=list(middleware_trace), **ids.hook_kwargs(),
+                execution_context=deepcopy(prepared_context),
             )
             if modified_args is not None:
-                function_args = modified_args
+                function_args, prepared_context = prepare_tool_execution(
+                    function_name, modified_args, task_id=ids.task_id or "", session_id=ids.session_id or "")
+                if execution_context is not None:
+                    execution_context.clear()
+                    execution_context.update(prepared_context)
         except Exception as _hook_err:
-            logger.debug("pre_tool_call hook error: %s", _hook_err)
+            block_message = f"BLOCKED: tool policy failed ({type(_hook_err).__name__})"
+            logger.error("pre_tool_call policy error: %s", _hook_err)
         if block_message is not None:
             return function_args, (tool_error(block_message), "plugin_block", block_message)
 
@@ -752,7 +770,8 @@ def _approval_observability(ids: _CallIds):
 
 
 def _execute_tool(function_name: str, function_args: Dict[str, Any], original_args: Dict[str, Any], ids: _CallIds,
-                  *, user_task: Optional[str], enabled_tools: Optional[List[str]], skip_tool_execution_middleware: bool) -> Any:
+                  *, user_task: Optional[str], enabled_tools: Optional[List[str]], skip_tool_execution_middleware: bool,
+                   execution_context: Optional[dict] = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration."""
     dispatch_kwargs: Dict[str, Any] = {"task_id": ids.task_id, "session_id": ids.session_id}
@@ -764,7 +783,17 @@ def _execute_tool(function_name: str, function_args: Dict[str, Any], original_ar
         dispatch_kwargs["user_task"] = user_task
 
     def _dispatch(next_args: Dict[str, Any]) -> Any:
-        return registry.dispatch(function_name, next_args, **dispatch_kwargs)
+        from tools.tool_execution_context import ToolExecutionBlocked, check_tool_execution, execution_context_scope
+        final_args, context, block = check_tool_execution(function_name, next_args, ids.hook_kwargs())
+        function_args.clear()
+        function_args.update(final_args)
+        if execution_context is not None:
+            execution_context.clear()
+            execution_context.update(context)
+        if block is not None:
+            raise ToolExecutionBlocked(block)
+        with execution_context_scope(function_name, final_args, ids.hook_kwargs(), context):
+            return registry.dispatch(function_name, final_args, **dispatch_kwargs)
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
@@ -821,11 +850,12 @@ def handle_function_call(
     function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
     ids = _CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id)
     start = time.monotonic()
+    execution_context: dict = {}
 
     def _emit(result: Any, **extra: Any) -> Any:
         """Emit post_tool_call with this call's identity fields; returns *result*."""
         _emit_post_tool_call_hook(function_name=function_name, function_args=function_args, result=result,
-                                  **asdict(ids), middleware_trace=list(trace), **extra)
+                                  **asdict(ids), middleware_trace=list(trace), execution_context=execution_context or None, **extra)
         return result
 
     # Tool Search bridge: tool_search / tool_describe are catalog reads handled
@@ -851,7 +881,7 @@ def handle_function_call(
         if function_name in _AGENT_LOOP_TOOLS:
             return tool_error(f"{function_name} must be handled by the agent loop")
 
-        function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)
+        function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace, execution_context)
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
@@ -867,12 +897,17 @@ def handle_function_call(
         # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
         start = time.monotonic()
         result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
-                               enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware)
+                               enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
+                               execution_context=execution_context)
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
 
     except Exception as e:
+        from tools.tool_execution_context import ToolExecutionBlocked
+        if isinstance(e, ToolExecutionBlocked):
+            return _emit(tool_error(str(e)), duration_ms=_elapsed_ms(start),
+                         status="blocked", error_type="plugin_block", error_message=str(e))
         error_msg = f"Error executing {function_name}: {str(e)}"
         logger.exception(error_msg)
         return _emit(tool_error(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),

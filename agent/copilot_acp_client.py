@@ -41,12 +41,7 @@ _ROLE_LABELS = {"system": "System", "user": "User", "assistant": "Assistant", "t
 # Probe verdicts per binary path (~50ms --help paid once per process). Only definitive
 # True/False is cached, so a CLI installed mid-session is picked up.
 _ACP_PROBE_CACHE: dict[str, bool] = {}
-_PROMPT_PREAMBLE = (
-    "You are being used as the active ACP agent backend for Hermes.",
-    "Use ACP capabilities to complete tasks.",
-    "IMPORTANT: If you take an action with a tool, you MUST output tool calls using <tool_call>{...}</tool_call> blocks with JSON exactly in OpenAI function-call shape.",
-    "If no tool is needed, answer normally.",
-)
+_PROMPT_PREAMBLE = ('你正作为 Hermes 的 ACP 智能体后端运行。', '使用 ACP 能力完成任务。', '使用工具执行动作时，必须输出 <tool_call>{...}</tool_call>，其中 JSON 严格采用 OpenAI 函数调用结构。', '不需要工具时正常回答。')
 _INITIALIZE_PARAMS = {
     "protocolVersion": 1,
     "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}},

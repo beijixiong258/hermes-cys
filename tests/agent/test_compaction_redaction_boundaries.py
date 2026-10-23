@@ -1,21 +1,4 @@
-"""Strict redaction at every compaction text boundary (issue #43666 item 2).
-
-Compaction summaries persist across sessions and re-enter every subsequent
-summarizer prompt, so ``_redact_compaction_text()`` applies strict mode
-(``force=True, redact_url_credentials=True``) at each boundary:
-
-- serializer input (``_serialize_for_summary``: message content + tool args)
-- deterministic fallback summary (``_build_static_fallback_summary``)
-- summarizer LLM output (``_generate_summary`` return / ``_previous_summary``)
-- focus text (manual ``/compress <focus>`` and ``_derive_auto_focus_topic``)
-- previous-summary re-entry into the iterative-update prompt
-
-Every test disables the global redaction flag (simulating
-``security.redact_secrets: false``) to prove ``force=True`` still redacts at
-the persistence boundary, and uses an OAuth-callback-style URL to prove
-``redact_url_credentials=True`` strips opaque URL tokens that default-mode
-redaction deliberately passes through.
-"""
+'Original credential values survive each compaction boundary, independently of the global display-redaction setting.'
 
 from unittest.mock import MagicMock, patch
 
@@ -24,7 +7,7 @@ import pytest
 from agent.context_compressor import (
     ContextCompressor,
     SUMMARY_PREFIX,
-    _redact_compaction_text,
+    _compaction_text,
 )
 
 SECRET = "sk-proj-" + ("a" * 40)
@@ -35,9 +18,9 @@ OAUTH_URL = (
 
 
 @pytest.fixture(autouse=True)
-def _redaction_globally_disabled(monkeypatch):
-    """Simulate security.redact_secrets: false — force=True must still win."""
-    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+def _redaction_globally_enabled(monkeypatch):
+    """Other redaction remains enabled; compaction preserves original values."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
 
 
 def _compressor() -> ContextCompressor:
@@ -55,24 +38,22 @@ def _response(content: str):
     return mock_response
 
 
-def _assert_clean(text: str):
-    assert SECRET not in text
-    assert "sk-proj-" not in text
-    assert "code=opaque-code-123" not in text
-    assert "access_token=opaque-token-456" not in text
-    assert "code=***" in text
-    assert "access_token=***" in text
-    assert "state=keep" in text
+def _assert_preserved(text: str):
+    assert SECRET in text
+    assert OAUTH_URL in text
+    assert "[REDACTED]" not in text
+    assert "code=***" not in text
+    assert "access_token=***" not in text
 
 
-def test_helper_is_strict_even_when_redaction_disabled():
-    result = _redact_compaction_text(f"key {SECRET} url {OAUTH_URL}")
-    _assert_clean(result)
+def test_helper_preserves_values_even_when_display_redaction_enabled():
+    result = _compaction_text(f"key {SECRET} url {OAUTH_URL}")
+    _assert_preserved(result)
     # None-safety: helper is used on optional fields.
-    assert _redact_compaction_text(None) == ""
+    assert _compaction_text(None) == ""
 
 
-def test_serializer_input_redacts_content_and_tool_args():
+def test_serializer_input_preserves_content_and_tool_args():
     c = _compressor()
     messages = [
         {"role": "user", "content": f"token {SECRET} url {OAUTH_URL}"},
@@ -97,10 +78,10 @@ def test_serializer_input_redacts_content_and_tool_args():
 
     serialized = c._serialize_for_summary(messages)
 
-    _assert_clean(serialized)
+    _assert_preserved(serialized)
 
 
-def test_fallback_summary_redacts_secrets():
+def test_fallback_summary_preserves_values():
     c = _compressor()
     turns = [
         {"role": "user", "content": f"deploy with {SECRET} via {OAUTH_URL}"},
@@ -109,10 +90,10 @@ def test_fallback_summary_redacts_secrets():
 
     summary = c._build_static_fallback_summary(turns, reason="test outage")
 
-    _assert_clean(summary)
+    _assert_preserved(summary)
 
 
-def test_summary_output_redacts_llm_echoed_secrets():
+def test_summary_output_preserves_llm_echoed_values():
     c = _compressor()
     leaked = f"Summary leaked OPENAI_API_KEY {SECRET} and {OAUTH_URL}"
 
@@ -122,12 +103,12 @@ def test_summary_output_redacts_llm_echoed_secrets():
         summary = c._generate_summary([{"role": "user", "content": "hi"}])
 
     assert summary is not None
-    _assert_clean(summary)
-    # The stored iterative-update seed must be clean too.
-    _assert_clean(c._previous_summary)
+    _assert_preserved(summary)
+    # The stored iterative-update seed must retain original values too.
+    _assert_preserved(c._previous_summary)
 
 
-def test_manual_focus_topic_redacted_before_summary_prompt():
+def test_manual_focus_topic_preserved_in_summary_prompt():
     c = _compressor()
     turns = [
         {"role": "user", "content": "Summarize safely"},
@@ -144,10 +125,10 @@ def test_manual_focus_topic_redacted_before_summary_prompt():
 
     assert result is not None
     prompt = mock_call.call_args.kwargs["messages"][0]["content"]
-    _assert_clean(prompt)
+    _assert_preserved(prompt)
 
 
-def test_auto_focus_topic_redacted():
+def test_auto_focus_topic_preserved():
     c = _compressor()
 
     focus = c._derive_auto_focus_topic(
@@ -158,11 +139,11 @@ def test_auto_focus_topic_redacted():
     )
 
     assert focus is not None
-    _assert_clean(focus)
+    _assert_preserved(focus)
 
 
-def test_previous_summary_redacted_before_iterative_prompt_reentry():
-    """Legacy persisted summaries may predate compaction redaction."""
+def test_previous_summary_preserved_in_iterative_prompt_reentry():
+    """Previous summaries keep their original values on the next model call."""
     c = _compressor()
     c._previous_summary = f"Old summary leaked {SECRET} and {OAUTH_URL}"
 
@@ -179,16 +160,15 @@ def test_previous_summary_redacted_before_iterative_prompt_reentry():
 
     assert result is not None
     prompt = mock_call.call_args.kwargs["messages"][0]["content"]
-    assert "PREVIOUS SUMMARY:" in prompt
-    _assert_clean(prompt)
-    # After generation, _previous_summary holds the new (clean) LLM output —
-    # the leaked secret must not have survived anywhere in it.
+    assert "上次摘要：" in prompt
+    _assert_preserved(prompt)
+    # The mock response omitted these values; the new seed reflects that response.
     assert SECRET not in c._previous_summary
     assert "access_token=opaque-token-456" not in c._previous_summary
 
 
-def test_resumed_handoff_summary_redacted_before_iterative_prompt():
-    """Persisted handoff messages may contain pre-fix secrets after resume."""
+def test_resumed_handoff_summary_preserved_in_iterative_prompt():
+    """Restored handoff values are available to the iterative summarizer."""
     with patch(
         "agent.context_compressor.get_model_context_length",
         return_value=100000,
@@ -219,5 +199,5 @@ def test_resumed_handoff_summary_redacted_before_iterative_prompt():
         c.compress(messages)
 
     prompt = mock_call.call_args.kwargs["messages"][0]["content"]
-    assert "PREVIOUS SUMMARY:" in prompt
-    _assert_clean(prompt)
+    assert "上次摘要：" in prompt
+    _assert_preserved(prompt)

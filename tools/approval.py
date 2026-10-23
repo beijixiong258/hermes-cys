@@ -17,6 +17,8 @@ import importlib
 import logging
 import os
 import threading
+import time
+import uuid
 from typing import Optional
 
 from utils import env_var_enabled, is_truthy_value
@@ -52,6 +54,12 @@ _pending: dict[str, dict] = {}
 _session_approved: dict[str, set] = {}
 _session_yolo: set[str] = set()
 _permanent_approved: set = set()
+# Only receipts produced by a human decision can back a strict plugin approval.
+# Legacy persisted allowlists intentionally have no inferred human provenance.
+_human_approval_origins: dict[tuple[str, str], dict] = {}
+_tool_approval_receipts: dict[str, dict] = {}
+_TOOL_APPROVAL_RECEIPT_SECONDS = 300.0
+_TOOL_APPROVAL_RECEIPT_LIMIT = 4096
 
 # --- Consecutive-denial circuit breaker for smart approvals ---------------------------------------------------------
 # Each retry of a smart-denied command burns another guardian LLM call. After ``approvals.denial_breaker_threshold``
@@ -251,6 +259,10 @@ def clear_session(session_key: str) -> None:
         return
     with _lock:
         _session_approved.pop(session_key, None)
+        for key in [key for key, value in _human_approval_origins.items() if value.get('session_key') == session_key]:
+            _human_approval_origins.pop(key, None)
+        for key in [key for key, value in _tool_approval_receipts.items() if value['session_key'] == session_key]:
+            _tool_approval_receipts.pop(key, None)
         _session_yolo.discard(session_key)
         _pending.pop(session_key, None)
         entries = _gateway_queues.pop(session_key, [])
@@ -660,7 +672,8 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
                     pattern_key: str, pattern_keys: list[str], warnings: list[tuple],
                     session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                     is_ask: bool, smart: bool = False,
-                    permanent_capable: bool = True, pending_body=None) -> dict:
+                    permanent_capable: bool = True, pending_body=None,
+                    allow_session: bool = True, decision_metadata: bool = False) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``warnings`` are the ``(key, _, is_tirith)`` tuples :func:`_persist_choice` stores on
@@ -678,7 +691,7 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
         if result is not None:
             return result
     pending_body = pending_body() if pending_body else None
-    allow_permanent = permanent_capable and not smart_denied
+    allow_permanent = permanent_capable and allow_session and not smart_denied
 
     def deny(template: str, outcome: str, **fmt) -> dict:
         breaker = ""
@@ -691,18 +704,26 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
                        outcome=outcome, **extra)
 
     def grant(choice: str) -> dict:
-        # A smart-DENY owner override is always one operation, even if an older client returns "session" or "always".
+        if choice not in ('once', 'session', 'always'):
+            return _denied('BLOCKED: invalid approval response', pattern_key=pattern_key,
+                           description=description, outcome='invalid_response')
+        # A smart-DENY owner override is always one operation.
+        if smart_denied:
+            choice = 'once'
+        if (choice == 'session' and not allow_session or
+                choice == 'always' and not allow_permanent):
+            return _denied('BLOCKED: requested approval scope is not permitted', pattern_key=pattern_key,
+                           description=description, outcome='invalid_scope')
         if not smart_denied:
             _persist_choice(session_key, choice, warnings)
-        if spec.user_approved:
-            return _user_approved(session_key, description)
-        return _approved()
+        result = _user_approved(session_key, description) if spec.user_approved else _approved()
+        return {**result, 'approved_by': 'human', 'source': 'human', 'choice': choice} if decision_metadata else result
 
     if spec.transport:
         attempt = _present_with_selected_transport(
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
             session_key=session_key, surface="gateway" if (is_gateway or is_ask) else "cli",
-            allow_session=not smart_denied, allow_permanent=allow_permanent,
+            allow_session=allow_session and not smart_denied, allow_permanent=allow_permanent,
         )
         choice, denied = _transport_choice(attempt, pattern_key=pattern_key, description=description)
         if denied is not None:
@@ -728,8 +749,8 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
             data = {
                 "command": display_command, "pattern_key": pattern_key,
                 "pattern_keys": pattern_keys, "description": display_description,
-                "allow_permanent": permanent_capable and not smart_denied,
-                "allow_session": not smart_denied,
+                "allow_permanent": allow_permanent,
+                "allow_session": allow_session and not smart_denied,
             }
             if smart_denied:
                 data["smart_denied"] = True
@@ -773,7 +794,8 @@ def _human_decision(spec: _GateSpec, *, command: str, description: str,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
-                                       smart_denied=smart_denied, approval_callback=approval_callback)
+                                        smart_denied=smart_denied, approval_callback=approval_callback,
+                                        **({'allow_session': False} if not allow_session else {}))
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
@@ -802,6 +824,8 @@ def _run_approval_gate(
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
+    require_human: bool = False, allow_session: bool = True, allow_permanent: bool = True,
+    decision_metadata: bool = False,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -813,14 +837,33 @@ def _run_approval_gate(
     Unattended deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes
     an explicit ``*_deny_message`` (the file-tool write gates word their own).
     """
-    # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
-    if _yolo_active():
-        return _approved()
+    def decision(result: dict, source: str, choice: str = '') -> dict:
+        if not decision_metadata:
+            return result
+        return {**result, 'approved_by': result.get('approved_by', source if result.get('approved') else 'none'),
+                'source': result.get('source', source),
+                'choice': result.get('choice', choice or ('deny' if not result.get('approved') else 'automatic'))}
+
+    # Strict plugin gates do not accept automatic bypasses or provenance-free allowlists.
+    if not require_human and _yolo_active():
+        return decision(_approved(), 'yolo')
     session_key = get_current_session_key()
+    session_scope = approval_context.get_current_observability_context()['session_id'] or session_key
     if is_approved(session_key, pattern_key):
-        return _approved()
+        with _lock:
+            origin = (_human_approval_origins.get((session_scope, pattern_key)) if allow_session else None)
+            if origin is None and allow_permanent:
+                origin = _human_approval_origins.get(('*', pattern_key))
+        if origin is not None:
+            return decision({**_approved(), 'approved_by': 'human', 'choice': origin['choice'],
+                             'source': 'human_cache'}, 'human_cache')
+        if not require_human:
+            return decision(_approved(), 'legacy_cache', 'cached')
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
+    if require_human and not is_cli and not is_gateway:
+        return decision(_blocked('BLOCKED: explicit human approval is required but no interactive user is available',
+                                 pattern_key=pattern_key, description=description), 'no_human')
     if not is_cli and not is_gateway:
         log_args = (autoapprove_log_prefix, pattern_key, description)
         # Every unattended context resolves instantly — never a pending approval nobody can answer.
@@ -828,7 +871,9 @@ def _run_approval_gate(
             "single_query": single_query_deny_message, "cron": cron_deny_message,
             "unattended": unattended_deny_message,
         }
+        autoapprove_source = 'noninteractive'
         for ctx in _unattended_contexts():
+            autoapprove_source = ctx.name
             if ctx.mode() == "deny":
                 message = deny_messages[ctx.name]
                 if not message and ctx.name == "unattended":
@@ -837,32 +882,39 @@ def _run_approval_gate(
                                                 advice="Find an alternative approach that avoids this action.")
                 elif not message:
                     message = ctx.block_message(subject, noun=noun, advice=advice)
-                return _blocked(message, pattern_key=pattern_key, description=description)
+                return decision(_blocked(message, pattern_key=pattern_key, description=description), ctx.name)
             if ctx.name == "single_query":
                 # Return here rather than fall through: the fail-closed branch would
                 # otherwise block what single_query_mode: approve just authorized.
                 logger.warning("%s (pattern: %s): %s — single-query auto-approve "
                                "(approvals.single_query_mode: approve).", *log_args)
-                return _approved()
+                return decision(_approved(), 'single_query')
             break  # cron/unattended approve-mode: auto-approve below
         else:
             if fail_closed_when_no_human:
                 logger.warning("%s (pattern: %s): %s — no interactive user/gateway present; "
                                "BLOCKED (fail-closed). Set HERMES_INTERACTIVE or "
                                "HERMES_GATEWAY_SESSION to answer the prompt.", *log_args)
-                return _blocked(no_human_block_message or (
+                return decision(_blocked(no_human_block_message or (
                     f"BLOCKED: approval required ({description}) but no "
                     "interactive user or gateway is present to approve it."),
-                    pattern_key=pattern_key, description=description)
+                    pattern_key=pattern_key, description=description), 'no_human')
         logger.warning("%s (pattern: %s): %s — set HERMES_INTERACTIVE or "
                        "HERMES_GATEWAY_SESSION to require approval.", *log_args)
-        return _approved()
+        return decision(_approved(), autoapprove_source)
 
-    return _human_decision(
+    result = _human_decision(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], warnings=[(pattern_key, None, False)], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
+        permanent_capable=allow_permanent, allow_session=allow_session, decision_metadata=decision_metadata,
     )
+    if result.get('approved_by') == 'human' and result.get('choice') in ('session', 'always'):
+        with _lock:
+            _human_approval_origins[(session_scope, pattern_key)] = {'choice': result['choice'], 'session_key': session_key}
+            if result['choice'] == 'always':
+                _human_approval_origins[('*', pattern_key)] = {'choice': 'always', 'session_key': session_key}
+    return decision(result, 'human', 'timeout' if result.get('outcome') == 'timeout' else 'deny')
 
 
 def _should_skip_container_guards(env_type: str, has_host_access: bool = False) -> bool:
@@ -927,35 +979,78 @@ def check_dangerous_command(command: str, env_type: str,
     )
 
 
-def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None) -> dict:
-    """Escalate an arbitrary tool call to the human-approval gate.
+def verify_tool_approval(grant_id: str, *, session_id: str, tool_call_id: str,
+                         rule_key: str, consume: bool = False, require_human: bool = True) -> bool:
+    """Validate a host-issued execution receipt; observer payloads alone never grant permission."""
+    with _lock:
+        receipt = _tool_approval_receipts.get(grant_id)
+        if receipt is None:
+            return False
+        if receipt['_expires_at'] <= time.monotonic():
+            _tool_approval_receipts.pop(grant_id, None)
+            return False
+        valid = (receipt['approved'] and receipt['session_id'] == session_id and
+                 receipt['tool_call_id'] == tool_call_id and receipt['rule_key'] == rule_key and
+                 bool(session_id and tool_call_id) and
+                 (not require_human or receipt['approved_by'] == 'human'))
+        if valid and consume:
+            _tool_approval_receipts.pop(grant_id, None)
+        return bool(valid)
 
-    Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
-    it asks the SAME human gate as Tier-2 dangerous shell patterns (session/permanent
-    allowlist, CLI prompt, gateway pending, once/session/always/deny, timeout fail-closed), so
-    the LLM cannot skip it. Cron honors ``approvals.cron_mode``; any OTHER non-interactive
-    non-gateway context fails CLOSED. ``rule_key`` controls the ``[a]lways`` allowlist grain;
-    when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons on the same tool
-    persist independently. Returns the ``check_dangerous_command`` result shape.
+
+def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = '', approval_callback=None,
+                          require_human: bool = False, allow_session: bool = True,
+                          allow_permanent: bool = True) -> dict:
+    """Resolve plugin approval and emit a final decision with a verifiable execution receipt.
+
+    Strict requests accept only human choices or an in-process human grant for the same rule.
+    Old persisted allowlists, YOLO and unattended auto-approval cannot satisfy require_human.
+    Callers own the rule's scope (resolved arguments, cwd and policy revision).
     """
-    description = reason or f"Plugin requires approval for {tool_name}"
+    description = reason or f'Plugin requires approval for {tool_name}'
     if not rule_key:
         rule_key = f"{tool_name}:{hashlib.sha256(description.encode('utf-8')).hexdigest()[:12]}"
+    identity = approval_context.get_current_observability_context()
+    pattern_key = f'plugin_rule:{rule_key}'
     subject = f"Tool '{tool_name}' requires approval ({description})"
-    return _run_approval_gate(
-        # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
-        # command pattern key; the display target is a synthetic label for the display/allowlist layer.
-        pattern_key=f"plugin_rule:{rule_key}", description=description,
-        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback,
-        subject=subject, advice="Find an alternative approach.",
-        autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
-        fail_closed_when_no_human=True,
-        no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
-                                "to approve it. A plugin flagged this action for human confirmation."),
-    )
+    try:
+        if require_human and not (identity['session_id'] and identity['tool_call_id']):
+            result = _blocked('BLOCKED: strict approval requires session and tool-call identity',
+                              pattern_key=pattern_key, description=description)
+            result.update(approved_by='none', source='missing_identity', choice='deny')
+        else:
+            result = _run_approval_gate(
+                pattern_key=pattern_key, description=description,
+                display_target=f'<{tool_name}> (plugin approval rule)', approval_callback=approval_callback,
+                subject=subject, advice='Find an alternative approach.',
+                autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
+                fail_closed_when_no_human=True, require_human=require_human,
+                allow_session=allow_session, allow_permanent=allow_permanent, decision_metadata=True,
+                no_human_block_message=f'BLOCKED: {subject} but no interactive user or gateway is present to approve it.',
+            )
+    except Exception as exc:
+        result = {'approved': False, 'message': 'BLOCKED: plugin approval gate failed: '+type(exc).__name__,
+                  'approved_by': 'none', 'source': 'error', 'choice': 'error', 'outcome': 'error'}
+    result = {**result, **identity, 'session_key': get_current_session_key(), 'tool_name': tool_name,
+              'rule_key': rule_key, 'pattern_key': pattern_key,
+              'grant_id': uuid.uuid4().hex if result['approved'] else '',
+              'reason': result.get('message'),
+              'outcome': result.get('outcome', 'approved' if result['approved'] else 'denied'),
+              'require_human': require_human, 'allow_session': allow_session, 'allow_permanent': allow_permanent}
+    if result['approved']:
+        with _lock:
+            now = time.monotonic()
+            for key in [key for key, value in _tool_approval_receipts.items() if value['_expires_at'] <= now]:
+                _tool_approval_receipts.pop(key, None)
+            while len(_tool_approval_receipts) >= _TOOL_APPROVAL_RECEIPT_LIMIT:
+                _tool_approval_receipts.pop(next(iter(_tool_approval_receipts)))
+            _tool_approval_receipts[result['grant_id']] = {**result, '_expires_at': now + _TOOL_APPROVAL_RECEIPT_SECONDS}
+    approval_context._fire_approval_hook('post_approval_decision', **result)
+    return result
 
 
 # --- Combined pre-exec guard (tirith + dangerous command detection) -------------------------------------------------
+
 
 def _format_tirith_description(tirith_result: dict) -> str:
     """Human-readable severity/title/description summary of tirith findings."""

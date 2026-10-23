@@ -122,11 +122,17 @@ def _preprocess_skill(content: str, skill_dir, session_id, debug_msg: str, *args
 
 def _serve_plugin_skill(
     skill_md: Path, namespace: str, bare: str, file_path: str | None = None, *,
-    preprocess: bool = True, session_id: str | None = None) -> str:
+    preprocess: bool = True, session_id: str | None = None, inspect_only: bool = False) -> str:
     """Read a plugin-provided skill, apply guards, return JSON."""
     from hermes_cli.plugins import _get_disabled_plugins, get_plugin_manager
     from tools import skills_tool as _st
-    if namespace in _get_disabled_plugins():
+    if inspect_only:
+        from hermes_cli.config import cfg_get, load_config_readonly
+        disabled = cfg_get(load_config_readonly(initialize_home=False), "plugins", "disabled", default=[])
+        disabled_plugins = set(disabled) if isinstance(disabled, list) else set()
+    else:
+        disabled_plugins = _get_disabled_plugins()
+    if namespace in disabled_plugins:
         return _fail(f"Plugin '{namespace}' is disabled. Re-enable with: hermes plugins enable {namespace}")
     qualified_name = f"{namespace}:{bare}"
     try:
@@ -134,7 +140,7 @@ def _serve_plugin_skill(
     except Exception as e:
         return _fail(f"Failed to read skill '{qualified_name}': {e}")
     parsed_frontmatter = _safe_frontmatter(content=content)
-    if _st._is_skill_disabled(qualified_name):
+    if _st._is_skill_disabled(qualified_name, read_only=inspect_only):
         return _fail(f"Skill '{qualified_name}' is disabled.")
     if not _st.skill_matches_platform(parsed_frontmatter):
         return _fail(f"Skill '{qualified_name}' is not supported on this platform.",
@@ -150,14 +156,15 @@ def _serve_plugin_skill(
         banner = f"[Bundle context: This skill is part of the '{namespace}' plugin." + (
             f"\nSibling skills: {', '.join(siblings)}.\nUse qualified form to invoke siblings "
             f"(e.g. {namespace}:{siblings[0]})." if siblings else "") + "]\n\n"
-    rendered_content = content if not preprocess else _preprocess_skill(
+    rendered_content = content if inspect_only or not preprocess else _preprocess_skill(
         content, skill_md.parent, session_id, "Could not preprocess plugin skill %s:%s",
         namespace, bare)
     return _json({
         "success": True, "name": qualified_name, "content": banner + rendered_content,
         "description": _truncate_description(str(parsed_frontmatter.get("description", ""))),
         "linked_files": _plugin_skill_linked_files(skill_md.parent),
-        "readiness_status": SkillReadinessStatus.AVAILABLE.value})
+        **({"inspect_only": True, "readiness_checked": False} if inspect_only else
+           {"readiness_status": SkillReadinessStatus.AVAILABLE.value})})
 
 
 def _plugin_skill_linked_files(skill_root: Path) -> Dict[str, List[str]] | None:

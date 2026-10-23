@@ -793,19 +793,19 @@ def _get_execution_mode() -> str:
 # Per-tool documentation lines for the execute_code description, in canonical display order.
 _TOOL_DOC_LINES = [
     ("web_search", "  web_search(query: str, limit: int = 5) -> dict\n"
-     "    Returns {\"data\": {\"web\": [{\"url\", \"title\", \"description\"}, ...]}}"),
+     "    返回 {\"data\": {\"web\": [{\"url\", \"title\", \"description\"}, ...]}}"),
     ("web_extract", "  web_extract(urls: list[str], char_limit: int = None) -> dict\n"
-     "    Returns {\"results\": [{\"url\", \"title\", \"content\", \"error\"}, ...]} where content is markdown.\n"
-     "    No LLM summarization. Pages over char_limit (default 15000) are head+tail truncated; full text stored on disk (path in the content footer)."),
+     "    返回 {\"results\": [{\"url\", \"title\", \"content\", \"error\"}, ...]}，content 为 Markdown。\n"
+     "    不调用 LLM 摘要；超过 char_limit（默认 15000）时返回头尾片段，全文保存路径见正文末尾。"),
     ("read_file", "  read_file(path: str, offset: int = 1, limit: int = 2000) -> dict\n"
-     "    Lines are 1-indexed. Returns {\"content\": \"...\", \"total_lines\": N}"),
-    ("write_file", "  write_file(path: str, content: str) -> dict\n    Always overwrites the entire file."),
+     "    行号从 1 开始，返回 {\"content\": \"...\", \"total_lines\": N}"),
+    ("write_file", "  write_file(path: str, content: str) -> dict\n    覆盖整个文件。"),
     ("search_files", "  search_files(pattern: str, target=\"content\", path=\".\", file_glob=None, limit=50, order=\"discovery\") -> dict\n"
-     "    target: \"content\" (search inside files) or \"files\" (find files by name). Returns {\"matches\": [...]}"),
+     "    target='content' 搜索文件内容，target='files' 按名称查找文件；返回 {\"matches\": [...]}。"),
     ("patch", "  patch(path: str, old_string: str, new_string: str, replace_all: bool = False) -> dict\n"
-     "    Replaces old_string with new_string in the file."),
+     "    将文件中的 old_string 替换为 new_string。"),
     ("terminal", "  terminal(command: str, timeout=None, workdir=None) -> dict\n"
-     "    Foreground only (no background/pty). Returns {\"output\": \"...\", \"exit_code\": N}"),
+     "    仅支持前台，不支持后台或 PTY；返回 {\"output\": \"...\", \"exit_code\": N}。"),
 ]
 
 
@@ -823,39 +823,31 @@ def build_execute_code_schema(enabled_sandbox_tools: set = None,
     import_str = ", ".join(import_examples) + ", ..." if import_examples else "..."
     if mode == "strict":
         cwd_note = (
-            "Scripts run in their own temp dir, not the session's CWD — use absolute paths "
-            "(os.path.expanduser('~/.hermes/.env')) or terminal()/read_file() for user files."
+            "脚本在独立临时目录中运行。访问用户文件须使用绝对路径，"
+            "例如 os.path.expanduser('~/.hermes/.env')，或调用 terminal()/read_file()。"
         )
     else:
         cwd_note = (
-            "Scripts run in the session's working directory. Interpreter: "
-            "the project's activated venv/conda python when one is active "
-            "(VIRTUAL_ENV/CONDA_PREFIX — matches terminal()); otherwise "
-            "Hermes's own python (the common case — stdlib plus Hermes's "
-            "deps; check `import x` before relying on project packages)."
+            "脚本在会话工作目录运行。有已激活的 venv 或 Conda 环境时使用其中的 Python，"
+            "依据 VIRTUAL_ENV/CONDA_PREFIX，与 terminal() 一致；否则使用 Hermes 自带的 Python，"
+            "可用标准库和 Hermes 依赖。依赖项目包前先用 import 检查。"
         )
     # Remote hosts that fail open to per-call are not worth schema words; the result's
     # `kernel` field tells the truth per call.
     # Session kernels are always on (kernel_mode retired in #96787): persistence is part of the tool's one
     # description, not a bolt-on paragraph behind a dead conditional.
     description = (
-        "Run Python that calls Hermes tools programmatically. Use when you "
-        "need 3+ tool calls with logic between them: filtering/reducing "
-        "large outputs before they enter context, branching, or loops "
-        "(N pages/files, retry on failure). Use normal tool calls for "
-        "single calls, results you must reason over in full, or anything needing user interaction.\n\n"
-        "Calls run in a persistent session kernel: variables, imports, and "
-        "loaded data survive across execute_code calls, so build on earlier "
-        "work instead of re-loading it. A timed-out or interrupted call loses that state.\n\n"
-        f"Available via `from hermes_tools import ...`:\n\n"
+        "通过 Python 编排 Hermes 工具。仅在确需 Python，且至少三次工具调用间需要筛选大量输出、"
+        "分支、循环或重试时使用。普通文件处理和自动化遵循用户的工具链偏好；单次调用、"
+        "需完整阅读后判断的结果或需要用户交互的任务使用普通工具调用。\n\n"
+        "调用使用持久会话内核，变量、导入和已加载数据跨调用保留，可继续此前工作；超时或中断会丢失状态。\n\n"
+        "通过 `from hermes_tools import ...` 导入：\n\n"
         f"{tool_lines}\n\n"
-        "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
-        "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
+        "每次最多运行 5 分钟、调用 50 次工具。标准输出超过 50KB 时显示头尾，全文自动保存并返回文件路径。\n\n"
         f"{cwd_note}\n\n"
-        "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "
-        "json_parse(text) — tolerant "
-        "json.loads for terminal() output; shell_quote(s) — shlex.quote for "
-        "dynamic shell args; retry(fn, max_attempts=3, delay=2) — exponential backoff."
+        "辅助函数须导入：`from hermes_tools import json_parse, shell_quote, retry`。"
+        "json_parse(text) 容错解析 terminal() 输出中的 JSON；shell_quote(s) 用 shlex.quote 处理动态参数；"
+        "retry(fn, max_attempts=3, delay=2) 按指数退避重试。"
     )
     return {
         "name": "execute_code",
@@ -864,11 +856,11 @@ def build_execute_code_schema(enabled_sandbox_tools: set = None,
             "type": "object",
             "properties": {
                 "code": {"type": "string", "description": (
-                    "Python code to execute. Import tools with "
+                    "要执行的 Python 代码。通过 "
                     f"`from hermes_tools import {import_str}` "
-                    "and print your final result to stdout.")},
+                    "导入工具，用 print 将最终结果写到标准输出。")},
                 "reset": {"type": "boolean", "description": (
-                    "Discard the kernel's persistent state and start fresh before running this code.")},
+                    "运行本次代码前丢弃内核的持久状态，重新开始。")},
             },
             "required": ["code"],
         },

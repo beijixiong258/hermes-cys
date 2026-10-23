@@ -906,86 +906,84 @@ def cronjob(
 
 CRONJOB_SCHEMA = {
     "name": "cronjob_manage",
-    "description": """Manage scheduled cron jobs: action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only).
-
-Jobs run in a fresh session with no current-chat context, so prompts must be self-contained, and the agent's FINAL RESPONSE is what gets delivered — cron runs are autonomous and cannot ask questions. Prefer updating an existing job over creating near-duplicates.""",
+    "description": "管理定时任务：create 根据 prompt 和可选 skills 创建任务；list 查看任务；update、pause、resume、remove 按 job_id 管理任务，操作前先 list，不能猜测编号。run 立即在后台运行，返回后完成结果会自动进入会话，无需等待或轮询；可用 prompt 为本次运行补充临时上下文。\n\n任务在新会话中执行，不含当前聊天上下文，因此提示词必须自足；最终回复就是投递内容。定时任务自主运行，不能向用户提问。优先更新已有任务，避免创建近似重复项。",
     "parameters": {
         "type": "object",
         "properties": {
-            "paused": {"type": "boolean", "description": "Create only: persist disabled atomically. Resume to schedule; explicit run remains available. Default false."},
-            "paused_reason": {"type": "string", "description": "Create only: auditable reason; requires paused=true."},
+            "paused": {"type": "boolean", "description": "仅创建时使用：以暂停状态原子保存，恢复后才按计划执行；仍可手动运行。默认 false。"},
+            "paused_reason": {"type": "string", "description": "仅创建时使用：记录暂停原因，须同时设置 paused=true。"},
             "action": {
                 "type": "string",
-                "description": "One of: create, list, update, pause, resume, remove, run. When action=create, the 'schedule' and 'prompt' fields are REQUIRED."
+                "description": "操作：create、list、update、pause、resume、remove 或 run。create 必须提供 schedule 和 prompt。"
             },
             "job_id": {
                 "type": "string",
-                "description": "Required for update/pause/resume/remove/run"
+                "description": "update、pause、resume、remove 和 run 必填的任务编号。"
             },
             "prompt": {
                 "type": "string",
-                "description": "For create: the full self-contained prompt (paired with any skills as the task instruction). For run: optional transient context for that single fire (never persisted)."
+                "description": "create：完整、自足的任务提示词，与 skills 一起构成任务说明。run：仅本次运行使用的临时上下文，不持久保存。"
             },
             "schedule": {
                 "type": "string",
                 "type": "string",
-                "description": "REQUIRED for create. Schedule forms: (1) recurring interval — '30m', 'every 2h', 'every hour' (EVERY 30 minutes / 2 hours / hour, forever by default); (2) explicit one-shot by duration — 'in 30m', 'in 2h' (fires ONCE that far from now; use this for 'remind me in N minutes' — do NOT hand-compute an absolute timestamp); (3) natural day/time — 'every monday 9am', 'weekdays at 9am', 'every day at 9am' (recurring weekly/daily); (4) cron syntax — '0 9 * * *' (daily 9am); (5) absolute one-shot — ISO timestamp '2026-06-01T09:00:00'."
+                "description": "create 必填。支持：循环间隔，如 '30m'、'every 2h'、'every hour'，默认持续重复；延迟一次，如 'in 30m'、'in 2h'，用于若干分钟后提醒，避免手算绝对时间；自然日期时间，如 'every monday 9am'、'weekdays at 9am'、'every day at 9am'；cron 表达式，如 '0 9 * * *' 表示每天 9 点；ISO 时间戳，如 '2026-06-01T09:00:00' 表示指定时间执行一次。"
             },
             "name": {
                 "type": "string",
-                "description": "Optional human-friendly name"
+                "description": "可选，便于识别的任务名称。"
             },
             "repeat": {
                 "type": "integer",
-                "description": "Optional repeat count. Omit for defaults (once for one-shot, forever for recurring)."
+                "description": "可选，执行次数。省略时，单次任务执行一次，循环任务持续重复。"
             },
             "deliver": {
                 "type": "string",
-                "description": "Where the job's output is POSTED as a one-way message (the job itself always runs in a fresh session with no chat context). Omit to address the chat/topic this job was created from. Otherwise: 'local' (save only, no delivery), 'all' (every connected home channel, resolved at fire time), 'bot-chat' or 'bot-chat:<profile>' (inject into a Bot Chat as a real message), or platform:chat_id:thread_id (e.g. 'telegram:-1001234567890:17585'). Comma-combine like 'origin,all'."
+                "description": "任务结果的单向投递目标；任务本身始终在无聊天上下文的新会话中执行。省略时投递到创建任务的聊天或话题。可选 local（仅保存）、all（运行时已连接的所有默认频道）、bot-chat 或 bot-chat:<profile>（作为真实消息注入 Bot Chat），或 platform:chat_id:thread_id，如 'telegram:-1001234567890:17585'。可用逗号组合，如 'origin,all'。"
             },
             "failure_deliver": {
                 "type": "string",
-                "description": "Optional override target for FAILURE notices only (same grammar as deliver). When set, engine failure/interruption notices go here instead of the deliver target; 'local' suppresses them entirely (state still recorded in cron list/run history). Use for jobs delivering into shared channels where failure noise is unwanted. Omit = failures follow deliver (default). On update, '' clears."
+                "description": "可选，仅覆盖失败或中断通知的投递目标，格式与 deliver 相同。local 不发送通知，但仍记录任务状态和运行历史。适用于不希望共享频道收到失败通知的任务。省略时沿用 deliver；更新时传空字符串清除。"
             },
             "skills": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional ordered skill names loaded before the cron prompt. On update, [] clears."
+                "description": "可选，在任务提示词前按顺序加载的技能名称。更新时传 [] 清除。"
             },
             "script": {
                 "type": "string",
-                "description": f"Optional script run each tick; stdout is injected into the agent's prompt as context (with no_agent=True the script IS the job). Relative paths resolve under {display_hermes_home()}/scripts/; .sh/.bash via bash, else Python. On update, '' clears."
+                "description": f"可选，每次触发时执行的脚本，标准输出作为上下文注入提示词；no_agent=True 时只执行脚本。相对路径以 {display_hermes_home()}/scripts/ 为起点；.sh/.bash 由 Bash 执行，其他文件由 Python 执行。更新时传空字符串清除。"
             },
             "monitor": {
                 "type": "string",
-                "description": "Optional change-detector that gates the agent: an http(s) URL (fetched each tick) or a script path (same rules as `script`, run each tick) — cheap, no LLM. Output identical to the previous tick skips the agent run entirely; changed output wakes the agent with a diff injected into the prompt. First tick always runs (baseline). Output must be deterministic (no timestamps) or every tick looks changed. Incompatible with no_agent. On update, '' clears."
+                "description": "可选，用于决定是否运行智能体的变更检测器：HTTP(S) URL 或脚本路径，后者与 script 的规则相同。每次触发时读取内容，不调用 LLM；内容未变则跳过智能体，变化时将差异注入提示词后运行。首次运行建立基线。输出应稳定，不带时间戳等易变内容。不能与 no_agent 同用；更新时传空字符串清除。"
             },
             "no_agent": {
                 "type": "boolean",
                 "default": False,
-                "description": "True = no LLM: the scheduler runs `script` (required) on schedule and delivers its stdout verbatim; empty stdout sends nothing (watchdog pattern). Use for script-only pings with fixed output; keep False for anything needing reasoning."
+                "description": "true 表示只按计划运行 script（必填），不调用 LLM，并原样投递标准输出；输出为空时不发送。适合固定输出的脚本通知；需要推理时保持 false。"
             },
             "context_from": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional job ID(s) whose most recent completed output is injected as context each run — chains jobs (A collects, B processes). For a job's OWN previous output prefer `continuity`. On update, [] clears."
+                "description": "可选，将指定任务最近一次完成的输出注入每次运行，用于串联任务，例如先收集再处理。引用本任务上次输出时优先用 continuity；更新时传 [] 清除。"
             },
             "continuity": {
                 "type": "boolean",
-                "description": "True = each run sees the job's own previous output, so it can dedupe and continue where it left off (scouts, monitors, incremental digests). Default false. On update, false turns it off."
+                "description": "true 表示每次运行都能看到本任务上次的输出，便于去重和接续侦察、监测、增量摘要等工作。默认 false；更新时设 false 关闭。"
             },
             "enabled_toolsets": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\"]) — cuts token overhead. Infer from the prompt. Omit for all default tools. On update, [] clears."
+                "description": "可选，限制任务使用的工具集，如 [\"web\", \"terminal\"]，减少 token 开销。根据任务提示词选择；省略时使用默认工具，更新时传 [] 清除限制。"
             },
             "workdir": {
                 "type": "string",
-                "description": "Optional absolute existing path to run the job from: injects that directory's AGENTS.md/context files and anchors terminal/file tools there. On update, '' clears."
+                "description": "可选，已存在的绝对工作目录。加载该目录的 AGENTS.md 等上下文，并作为终端和文件工具的起点。更新时传空字符串清除。"
             },
             "attach_to_session": {
                 "type": "boolean",
-                "description": "True = the job's delivery is CONTINUABLE — the user can reply and the agent has the brief in context (threads on thread-capable platforms, mirrored into the DM elsewhere). Use for conversational recurring jobs (briefings); leave unset for fire-and-forget alerts. Scope: the job's own conversation only — the origin chat, the home-channel fallback when deliver='origin' captured no origin (script-created jobs), or the job's single explicit platform:chat target (this flag is the only way to attach an explicit target). Broadcast targets are never attached; no effect when deliver='local'."
+                "description": "true 表示投递后可继续对话，用户回复时智能体仍有任务简报上下文；支持线程的平台使用线程，其他平台映射到私聊。适合可继续讨论的周期简报，单向提醒可省略。仅关联任务自身的对话：来源聊天、未捕获来源时的默认频道，或唯一明确指定的平台聊天目标。广播目标不关联；deliver='local' 时无效。"
             },
         },
         "required": ["action"]

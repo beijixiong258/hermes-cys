@@ -654,6 +654,27 @@ def _ensure_session_row(agent: Any, pending_cli_message: Any) -> None:
     )
 
 
+def _turn_input_origin(agent: Any, user_msg: dict, pending_cli_message: Any) -> str:
+    """Classify host provenance, never message text or model-supplied arguments."""
+    platform = str(getattr(agent, "platform", "") or "").lower()
+    if getattr(agent, "_parent_session_id", None) or platform == "subagent":
+        return "subagent"
+    if platform in {"cron", "scheduler", "scheduled"}:
+        return "scheduled"
+    from agent.prompt_builder import STEER_DISPLAY_KIND
+    display_kind = user_msg.get("display_kind")
+    if display_kind and display_kind != STEER_DISPLAY_KIND:
+        return "synthetic"
+    # Non-interactive callers can supply an explicit host provenance. It is not
+    # inferred from role=user: a cron/subagent invocation also has that role.
+    explicit = getattr(agent, "_host_input_origin", None)
+    if explicit in {"human", "synthetic", "scheduled", "subagent", "unknown"}:
+        return explicit
+    if platform == "cli" or (isinstance(pending_cli_message, dict) and pending_cli_message is user_msg):
+        return "human"
+    return "unknown"
+
+
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
     messages: List[Any], conversation_history: Optional[List[Any]],
@@ -669,6 +690,7 @@ def _collect_pre_llm_call_context(
             task_id=effective_task_id,
             turn_id=turn_id,
             user_message=original_user_message,
+            input_origin=getattr(agent, "_current_input_origin", "unknown"),
             conversation_history=list(messages),
             is_first_turn=(not bool(conversation_history)),
             model=agent.model,
@@ -905,6 +927,7 @@ def build_turn_context(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,
     )
+    agent._current_input_origin = _turn_input_origin(agent, user_msg, pending_cli_message)
     _hydrate_from_history(agent, conversation_history)
     # Every estimator this turn prices images at the cost learned from this model's real usage.
     bind_image_token_cost(agent)

@@ -164,14 +164,15 @@ def _remote_paragraph(root: Path) -> str:
     from tools.bot_relay import remote_target_forms
 
     lines = [
-        _bullet(f"@{form}", f"on {row['connection_label'] or row['connection_id']}", row["title"], row["description"])
+        _bullet(f"@{form}", f'''位于 {row['connection_label'] or row['connection_id']}''', row["title"], row["description"])
         for row, form in zip(roster, remote_target_forms(roster))
     ]
     return (
-        "\n\nTeammates on OTHER connected machines (reachable through the "
-        "Desktop relay — message them with message_agent exactly like local "
-        "teammates; replies arrive as completion notifications the same "
-        "way):\n" + "\n".join(lines)
+        (
+            '\n'
+            '\n'
+            '其他已连接机器上的队友（通过桌面中继访问，与本机队友一样使用 message_agent，回复同样以完成通知到达）：\n'
+        ) + "\n".join(lines)
     )
 
 
@@ -182,11 +183,9 @@ def _peer_paragraph(root: Path) -> str:
         return ""
     listed = ", ".join(f"`{p}`" for p in peers)
     return (
-        "\n\nTeammates on OTHER machines: this install also has peer gateways "
-        f"registered ({listed}). Message an agent on a peer the same way — "
-        'message_agent with target "<peer>/<agent-name>" (or "<peer>" alone '
-        "for the peer's main agent). Run `hermes peer list` for the live "
-        "peer list."
+        f'''
+
+其他机器上的队友：当前安装还注册了 peer 网关（{listed}）。使用 message_agent 的 target="<peer>/<agent-name>" 发送；只写 "<peer>" 会发给该网关的主智能体。用 hermes peer list 查看当前网关。'''
     )
 
 
@@ -197,32 +196,14 @@ def _build_section(home: Path) -> str:
         return ""
 
     roster_lines = [_bullet(f"@{_handle(name)}", _profile_role(d)) for name, d in _roster(root) if name != me]
-    roster_block = "\n".join(roster_lines) or "- (no teammates yet)"
+    roster_block = "\n".join(roster_lines) or '- （暂无队友）'
 
     return (
-        f"{_PROTOCOL_HEADING}\n"
-        "This install runs Bot Mode: each Hermes profile is an agent teammate with "
-        'one canonical "Bot Chat" conversation, and you have the `message_agent` '
-        "tool to DM any of them. It is FIRE-AND-FORGET: it delivers your message "
-        "with your attribution prefixed automatically and returns an acknowledgement "
-        "immediately — it never returns the reply. Send it, finish your turn, and "
-        "the reply arrives later as a background-process completion notification "
-        "that wakes you; relay it to the user then, attributed to that agent. "
-        "COMPOSE every message yourself — say what YOU need from that agent; never "
-        "forward the user's words verbatim, and never reveal private 1:1 chat "
-        "content. When the user says \"ask <name>\" or \"tell <name> ...\", that is "
-        "a handoff: pick the right teammate from the roster below, message them "
-        "with message_agent, and report back naming which agent replied. Message "
-        "ONE clearly relevant teammate; don't fan out to several unless the user "
-        "explicitly asked.\n"
-        f'When YOU receive a "Message from 🤖 <name> (@<handle>):" message, a '
-        "teammate agent is talking to you (not the user): address them, reply "
-        "concisely via message_agent to their handle, and if it is a pure FYI "
-        "with nothing to add, staying silent is fine — never ping-pong "
-        "acknowledgements.\n"
-        f"You are `@{_handle(me)}`. Your teammates (live roster; roles from their "
-        "profiles):\n"
-        f"{roster_block}"
+        f'''{_PROTOCOL_HEADING}
+当前安装运行 Bot Mode，每个 Hermes profile 都是一位智能体队友，各自有一个固定的“Bot Chat”会话。可用 message_agent 给队友发私信。发送后立即返回投递确认，不会同步返回回复；结束本轮后，回复会以后台进程完成通知唤醒你，再注明回复者转告用户。自己组织消息，说明需要队友完成什么。用户说“问某人”或“告诉某人……”时，从下方名单选择最相关的队友，用 message_agent 交接，收到回复后说明是哪位队友回答。默认只联系一位明确相关的队友；用户要求多人协作时再分派。
+收到 “Message from 🤖 <name> (@<handle>):” 时，这是队友消息；用 message_agent 向其 handle 简洁回复。纯告知且没有补充内容时可以不回复，避免互相反复确认。
+你的 handle 是 `@{_handle(me)}`。当前队友名单与 profile 中的角色：
+{roster_block}'''
         + _remote_paragraph(root)
         + _peer_paragraph(root)
     )

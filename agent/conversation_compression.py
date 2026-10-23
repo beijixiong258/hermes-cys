@@ -1940,7 +1940,7 @@ def _message_contains_busy_steer(message: Any) -> bool:
     if not text:
         return False
     open_marker, close_marker = _steer_markers()
-    return open_marker in text and close_marker in text
+    return (open_marker in text or _STEER_FALLBACK_OPEN in text) and close_marker in text
 
 
 def _extract_steer_text_from_message(message: Any) -> Optional[str]:

@@ -591,58 +591,21 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     return tool_result(result)
 
 
-_HEADER_BASE = (
-    "Drive a real web browser via the Browser Use CLI: `code` runs as full Python (stdlib available) "
-    "with pre-imported browser helpers; stdout comes back in the result. Start `code` with a one-line "
-    "comment describing the step for the user in plain language, max 60 chars "
-    "(e.g. `# Searching Amazon for paper towels`) — the UI shows it as the step label.\n\n"
-    "STATE: the browser session and workspace persist across calls; Python variables do NOT (fresh "
-    "interpreter each call). The workspace dir is $BH_AGENT_WORKSPACE (also `workspace` in every result); "
-    "functions defined in agent_helpers.py there are auto-imported into every call. For multi-item tasks "
-    "('all N products / every entry'), append each batch to a JSON/CSV file in the workspace, then read it "
-    "back and aggregate in code — dedupe/count/sort with Python, not in your head — and verify the "
-    "collected count against what was asked before answering.\n\n"
-    "Batch each sub-procedure (navigate, wait, extract, act) into one call — do not spend a call per "
-    "action — but for long extractions prefer several medium calls that append to workspace files over "
-    "one giant call, so progress survives timeouts."
-)
+_HEADER_BASE = "通过 Browser Use CLI 操作真实浏览器。code 接受完整 Python 代码，可用标准库和已导入的浏览器辅助函数，标准输出随结果返回。代码首行写一句不超过 60 字符的中文注释，说明当前步骤，例如“# 在 Amazon 搜索纸巾”，界面会将其显示为步骤名称。\n\n浏览器会话和工作目录跨调用保留，Python 变量不保留，每次使用新的解释器。工作目录为 $BH_AGENT_WORKSPACE，也会通过结果中的 workspace 返回；该目录下 agent_helpers.py 定义的函数每次自动导入。处理全部 N 项时，将每批结果追加到工作目录中的 JSON/CSV，再读取并用代码去重、计数、排序，回答前核对数量。\n\n将导航、等待、提取和操作组成的子流程合并调用。长提取任务分为适中批次并持续写入文件，避免超时丢失进度。"
 
-_HEADER_VISION = (
-    " Screenshots are attached to your context automatically: when the exec output contains a "
-    "capture_screenshot() path, the image arrives with this tool's result and you inspect it directly "
-    "with your own vision — never send browser screenshots to a separate vision tool."
-)
+_HEADER_VISION = " 截图会自动加入上下文：输出包含 capture_screenshot() 路径时，图片随本次工具结果返回，直接查看即可，无需转交其他视觉工具。"
 
-_HEADER_TEXT_ONLY = (
-    " Your model cannot view images, so work text-first: page_info() for state, js() for "
-    "reading/extracting DOM text, fill_input(selector, text) for inputs, and "
-    "js(\"document.querySelector('…').click()\") for clicks — skip the screenshot-driven workflow described below."
-)
+_HEADER_TEXT_ONLY = " 当前模型不能查看图片，使用 page_info() 获取状态、js() 读取 DOM 文本、fill_input(selector, text) 填写表单、js(\"document.querySelector('…').click()\") 点击；跳过依赖截图的流程。"
 
 # Appended when the local engine is Lightpanda: no graphical renderer, and one CDP
 # connection holds one page — a second Target.createTarget fails with
 # TargetAlreadyLoaded (drop the new_tab() sentence once lightpanda-io/browser#1962 lands).
-_HEADER_LIGHTPANDA = (
-    " The local engine is Lightpanda (no graphical renderer, one page per session): capture_screenshot() "
-    "is unavailable, so work text-first; navigate with new_tab(url) exactly once, then goto_url(url) for "
-    "every later navigation — a second new_tab() fails with TargetAlreadyLoaded."
-)
+_HEADER_LIGHTPANDA = " 本地引擎为 Lightpanda，没有图形渲染器，每个会话仅支持一个页面，不能调用 capture_screenshot()。首次导航用 new_tab(url)，之后都用 goto_url(url)；再次调用 new_tab() 会触发 TargetAlreadyLoaded。"
 
 # Pinned quick-reference for the CLI's pre-imported helpers, replacing the live
 # ``browser-use skill`` fetch (uncontrolled third-party text in every schema: version
 # drift, supply-chain exposure, byte-unstable prompt). A/B benchmarked ~equal.
-_HELPERS_DIGEST = (
-    "\n\nHELPERS (pre-imported): new_tab(url) opens/navigates (use for the FIRST navigation), goto_url(url) "
-    "navigates the current tab, wait_for_load() after navigation, page_info() summarizes the current page "
-    "state, js(expr) evaluates a JS expression and returns its value (js('document.title'); wrap function "
-    "bodies as js('(() => {...})()') — a bare '() => {...}' returns the function itself, uncalled), "
-    "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "
-    "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
-    "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
-    "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "
-    "gives click coordinates. ensure_real_tab() recovers from a stale/internal tab. Login walls: stop and "
-    "ask the user; never guess credentials."
-)
+_HELPERS_DIGEST = "\n\n已导入的辅助函数：new_tab(url) 打开或导航标签页，用于首次导航；goto_url(url) 导航当前页；导航后用 wait_for_load() 等待；page_info() 概述页面状态；js(expr) 计算 JS 表达式并返回值，例如 js('document.title')，函数体须写成 js('(() => {...})()')，仅写 '() => {...}' 会返回尚未调用的函数；fill_input(selector, text) 填写输入框；click_at_xy(x, y) 按视口坐标点击；capture_screenshot() 保存截图并输出路径；cdp('Domain.method', **kwargs) 调用原始 CDP。cdp('Accessibility.getFullAXTree')['nodes'] 返回元素的 role、name、backendDOMNodeId，节点很多，应先在代码中筛选，再用 cdp('DOM.getBoxModel', backendNodeId=n) 获取点击坐标。ensure_real_tab() 可从失效或内部标签页恢复。遇到登录阻挡时向用户询问，不猜测凭据。"
 
 
 def _description_header() -> str:
@@ -663,10 +626,7 @@ def _dynamic_schema_overrides() -> dict:
         props = dict(BROWSER_EXEC_SCHEMA["parameters"]["properties"])
         props["local"] = {
             "type": "boolean", "default": False,
-            "description": ("Drive the user's own local browser (a Hermes-managed copy of their real "
-                            "default-Chromium profile, logins/cookies included) instead of the configured "
-                            "cloud browser backend. Use when the user asks to act as themselves — their "
-                            "accounts, their sessions. No-op when the backend is already local. Default false."),
+            "description": "操作用户自己的本地浏览器，即 Hermes 管理的默认 Chromium 配置副本，包含登录状态和 Cookie。用户要求使用本人账号或会话时采用；后端已为本地时无额外影响。默认 false。",
         }
         overrides["parameters"] = {**BROWSER_EXEC_SCHEMA["parameters"], "properties": props}
     return overrides
@@ -676,14 +636,14 @@ BROWSER_EXEC_SCHEMA = {
     "name": "browser_exec",
     # Static fallback description, used only when the CLI (and uvx) is unavailable
     "description": (_HEADER_BASE + _HELPERS_DIGEST
-                    + "\n\n(The browser-use CLI is not installed yet. Install it with `uv tool install browser-use`.)"),
+                    + "\n\n尚未安装 browser-use CLI，可用 `uv tool install browser-use` 安装。"),
     "parameters": {
         "type": "object",
         "properties": {
-            "code": {"type": "string", "description": "Python code to execute using the pre-imported browser helpers. Use print(...) for any data you need back."},
-            "session": {"type": "string", "description": "Named isolated browser session — its own daemon and (on cloud backends) own browser, so concurrent tasks don't share tabs. Reuse the same name on every related call; omit for the shared default session."},
+            "code": {"type": "string", "description": "使用已导入的浏览器辅助函数执行 Python 代码；需要返回的数据用 print(...) 输出。"},
+            "session": {"type": "string", "description": "独立浏览器会话的名称。每个会话有自己的守护进程，云端模式下也有独立浏览器，因此并发任务不共用标签页。相关调用重复使用同一名称；省略时使用共享的默认会话。"},
             "timeout_s": {"type": "integer", "default": _DEFAULT_TIMEOUT_S,
-                          "description": f"Max seconds to wait for the code to finish (default {_DEFAULT_TIMEOUT_S}, max {_MAX_TIMEOUT_S})."},
+                          "description": f"等待代码完成的最长秒数，默认 {_DEFAULT_TIMEOUT_S}，最大 {_MAX_TIMEOUT_S}。"},
         },
         "required": ["code"],
     },

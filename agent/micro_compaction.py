@@ -91,25 +91,20 @@ class MicroCompactionMixin:
 
     def _build_micro_summary_prompt(self, existing_summary: str, exchange_text: str) -> List[Dict[str, str]]:
         """Build the prompt messages for a single-exchange micro-summary."""
-        summary_block = existing_summary if existing_summary.strip() else "(No previous summary yet.)"
+        summary_block = existing_summary if existing_summary.strip() else '（暂无先前摘要。）'
         user_prompt = (
-            "You are a summarization agent creating a compact record of an "
-            "ongoing conversation.  You are given a running summary and the "
-            "next exchange from the conversation.  Merge the exchange's key "
-            "decisions, requirements, file paths, and open questions into the "
-            "summary.  Preserve the summary's structure.  Drop resolved details "
-            "that are no longer relevant.  Add new decisions, file paths, and "
-            "open questions.\n\n"
-            "NEVER include API keys, tokens, passwords, secrets, credentials, "
-            "or connection strings in the summary \u2014 replace any that appear "
-            f"with [REDACTED].\n\n"
-            f"## Current Running Summary\n{summary_block}\n\n"
-            f"## Next Exchange to Merge\n{exchange_text}\n\n"
-            "Return ONLY the updated summary text, no preamble or explanation. "
-            "Do not include this instruction block in your output."
+            f'''把新交互的决定、要求、路径和未解决问题合并到滚动摘要，保留结构，移除过时细节。原值完整保留，包括 API Key、密码和令牌，不脱敏。
+
+## 当前滚动摘要
+{summary_block}
+
+## 接下来需要合并的交互
+{exchange_text}
+
+仅输出更新后的摘要正文。'''
         )
         return [
-            {"role": "system", "content": "You are a conversation summarization assistant."},
+            {"role": "system", "content": '你是对话摘要助手。'},
             {"role": "user", "content": user_prompt},
         ]
 

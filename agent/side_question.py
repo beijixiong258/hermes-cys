@@ -26,19 +26,25 @@ _PER_MESSAGE_CHAR_CAP = 2000
 _TRANSCRIPT_CHAR_BUDGET = 24000
 
 _FORK_PROMPT = (
-    "The user asked a quick SIDE question with /btw while the main work continues in the original "
-    "session.\nRules:\n- Answer ONLY the side question, using the conversation above as context. Do not continue, "
-    "redo, or critique the main task.\n- Do NOT call any tools — they are disabled for this side question. Answer "
-    "directly in text.\n- If the conversation does not contain enough information to answer, say so plainly instead "
-    "of guessing.\n- Be concise and direct."
+    (
+        '用户在主会话工作继续期间，通过 /btw 提出一个旁支问题。\n'
+        '规则：\n'
+        '- 只回答旁支问题，把上面的对话作为背景，不继续、重做或评价主任务。\n'
+        '- 此旁支问题没有工具，直接文字回答。\n'
+        '- 上下文不足就如实说明，不猜测。\n'
+        '- 简洁直接。'
+    )
 )
 
 _ONESHOT_INSTRUCTIONS = (
-    "You are the same AI assistant that is currently working inside the conversation transcribed below. The user "
-    "has asked a quick SIDE question with /btw while the main work continues.\nRules:\n- Answer ONLY the side "
-    "question. Do not continue, redo, or critique the main task.\n- Use the transcript as your primary context; it "
-    "is a snapshot and may not include the very latest activity.\n- If the transcript does not contain enough "
-    "information to answer, say so plainly instead of guessing.\n- Be concise and direct."
+    (
+        '你仍是上方对话中正在工作的 AI 助手。用户在主任务继续期间，通过 /btw 提出一个旁支问题。\n'
+        '规则：\n'
+        '- 只回答旁支问题，不继续、重做或评价主任务。\n'
+        '- 以转录为主要背景；它是快照，可能不包含最新进展。\n'
+        '- 上下文不足就如实说明，不猜测。\n'
+        '- 简洁直接。'
+    )
 )
 
 _ROLE_LABELS = {"user": "USER", "assistant": "ASSISTANT", "tool": "TOOL RESULT"}

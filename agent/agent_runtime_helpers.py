@@ -82,17 +82,21 @@ AGENT_RUNTIME_POST_HOOK_TOOL_NAMES = frozenset({
 })
 
 _TRAJECTORY_SYSTEM_PROMPT = (
-    "You are a function calling AI model. You are provided with function signatures within <tools> </tools> XML tags. "
-    "You may call one or more functions to assist with the user query. If available tools are not relevant in assisting "
-    "with user query, just respond in natural conversational language. Don't make assumptions about what values to plug "
-    "into functions. After calling & executing the functions, you will be provided with function results within "
-    "<tool_response> </tool_response> XML tags. Here are the available tools:\n"
-    "<tools>\n{tools}\n</tools>\n"
-    "For each function call return a JSON object, with the following pydantic model json schema for each:\n"
-    "{{'title': 'FunctionCall', 'type': 'object', 'properties': {{'name': {{'title': 'Name', 'type': 'string'}}, "
-    "'arguments': {{'title': 'Arguments', 'type': 'object'}}}}, 'required': ['name', 'arguments']}}\n"
-    "Each function call should be enclosed within <tool_call> </tool_call> XML tags.\n"
-    "Example:\n<tool_call>\n{{'name': <function-name>,'arguments': <args-dict>}}\n</tool_call>"
+    (
+        '你是支持函数调用的 AI 模型。<tools> </tools> XML '
+        '标签内提供可用函数定义。可以调用一个或多个函数协助回答；没有相关工具时直接自然语言回复。参数值以实际信息为准。执行结果会出现在 <tool_response> </tool_response> 标签内。可用工具如下：\n'
+        '<tools>\n'
+        '{tools}\n'
+        '</tools>\n'
+        '每次函数调用返回符合以下结构的 JSON 对象：\n'
+        "{{'title': 'FunctionCall', 'type': 'object', 'properties': {{'name': {{'title': 'Name', 'type': "
+        "'string'}}, 'arguments': {{'title': 'Arguments', 'type': 'object'}}}}, 'required': ['name', 'arguments']}}\n"
+        '每次调用放在 <tool_call> </tool_call> XML 标签内。\n'
+        '示例：\n'
+        '<tool_call>\n'
+        "{{'name': <function-name>,'arguments': <args-dict>}}\n"
+        '</tool_call>'
+    )
 )
 
 
@@ -2172,19 +2176,24 @@ def switch_model(
 
 
 def _pre_tool_block_message(agent, function_name, function_args, effective_task_id, tool_call_id, middleware_trace):
-    """Plugin pre-tool-call hook verdict: ``(block_message, function_args)``; failures never block."""
+    """Review canonical targets; failures in mandatory policy dispatch cannot allow."""
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+        from tools.tool_execution_context import prepare_tool_execution
+        function_args, execution_context = prepare_tool_execution(
+            function_name, function_args, task_id=effective_task_id or "",
+            session_id=getattr(agent, "session_id", "") or "")
         block_message, modified_args = _dispatch_pre_tool_call_hooks(
             function_name, function_args, task_id=effective_task_id or "",
             session_id=getattr(agent, "session_id", "") or "", tool_call_id=tool_call_id or "",
             turn_id=getattr(agent, "_current_turn_id", "") or "",
             api_request_id=getattr(agent, "_current_api_request_id", "") or "",
-            middleware_trace=list(middleware_trace),
+            middleware_trace=list(middleware_trace), execution_context=execution_context,
         )
         return block_message, (modified_args if modified_args is not None else function_args)
-    except Exception:
-        return None, function_args
+    except Exception as exc:
+        logger.error("pre_tool_call policy failed for %s: %s", function_name, exc)
+        return f"BLOCKED: tool policy failed ({type(exc).__name__})", function_args
 
 
 def invoke_tool(agent, function_name: str, function_args: dict, effective_task_id: str,
@@ -2233,13 +2242,24 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
         )
 
         def _execute(next_args: dict) -> Any:
-            result = inline_executor(agent, next_args, inline_ctx)
+            from tools.tool_execution_context import check_tool_execution, execution_context_scope
+            next_args, execution_context, block = check_tool_execution(function_name, next_args, hook_ids)
+            if block is not None:
+                result = json.dumps({"error": block}, ensure_ascii=False)
+                emit_terminal_post_tool_call(
+                    agent, function_name=function_name, function_args=next_args, result=result,
+                    effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+                    status="blocked", error_type="plugin_block", error_message=block,
+                    execution_context=execution_context, middleware_trace=_tool_middleware_trace)
+                return result
+            with execution_context_scope(function_name, next_args, hook_ids, execution_context):
+                result = inline_executor(agent, next_args, inline_ctx)
             emit_terminal_post_tool_call(
                 agent, function_name=function_name,
                 function_args=next_args if isinstance(next_args, dict) else function_args,
                 result=result, effective_task_id=effective_task_id, tool_call_id=tool_call_id,
                 duration_ms=int((time.monotonic() - tool_start_time) * 1000),
-                middleware_trace=_tool_middleware_trace,
+                middleware_trace=_tool_middleware_trace, execution_context=execution_context,
             )
             return result
     else:

@@ -144,27 +144,27 @@ def _build_probe_line() -> str:
     # Compact factual summary; ONE line so it doesn't dominate the prompt.
     bits: list[str] = []
     if py3_ver:
-        bits.append(f"python3={py3_ver}" + ("" if py3_has_pip else " (no pip module)"))
+        bits.append(f"python3={py3_ver}" + ("" if py3_has_pip else '（没有 pip 模块）'))
     else:
-        bits.append("python3=missing")
+        bits.append('python3=未安装')
     if py_ver and py_ver != py3_ver:
         bits.append(f"python={py_ver}")
     elif not py_ver and py3_ver:
         # Common on Debian/Ubuntu — stop the model typing `python`.
-        bits.append("python=missing (use python3)")
+        bits.append('python=未安装（使用 python3）')
     if pip_bound_to:
         if mismatch:
-            bits.append(f"pip→python{pip_bound_to} (mismatch)")
+            bits.append(f"pip→python{pip_bound_to}（版本不匹配）")
         elif not py3_has_pip:
             bits.append(f"pip→python{pip_bound_to}")  # pip script works, `-m pip` doesn't
     elif not py3_has_pip:
         # (when `pip` is off PATH but `python3 -m pip` works, say nothing)
-        bits.append("pip=missing")
+        bits.append('pip=未安装')
     if py3_pep668:
-        bits.append("PEP 668=yes (use venv or uv)")
+        bits.append('PEP 668=启用（使用 venv 或 uv）')
     if has_uv:
-        bits.append("uv=installed")
-    return "Python toolchain: " + ", ".join(bits) + "."
+        bits.append('uv=已安装')
+    return 'Python 工具链：' + ", ".join(bits) + "."
 
 
 def get_environment_probe_line(*, force_refresh: bool = False) -> str:

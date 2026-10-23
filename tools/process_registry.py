@@ -2038,17 +2038,7 @@ PROCESS_SCHEMA = {
     # (write-vs-submit is the one real trap: a lone \n on a Windows PTY is not Enter).
     # See #95681.
     "description": (
-        "Poll, wait on, or kill background terminal processes (from "
-        "terminal(background=true)). "
-        "Completed results remain retrievable by session_id when resuming their owning conversation "
-        "(up to 7 days, newest 64 results per profile; rolling output tail). "
-        "poll: status + new output. log: full output, paged. wait: block "
-        "until exit or timeout (partial output on timeout). write vs "
-        "submit: submit appends Enter — use it to answer prompts; write "
-        "sends raw bytes, no newline. close: EOF stdin. kill: terminate. "
-        "handoff (subagents only): transfer a running process you started to your parent agent, which then "
-        "receives its completion; `data` = one sentence on its purpose. Subagent-owned processes are otherwise "
-        "killed when the subagent finishes and their notifications never reach the parent."
+        "查看、等待或终止由 terminal(background=true) 启动的后台进程。恢复所属会话后仍可按 session_id 读取已完成结果，每个配置档案最多保留最近 64 项、最长 7 天及滚动输出尾部。poll 返回状态和新增输出；log 分页读取完整输出；wait 等待退出或超时，超时时返回已有输出；submit 发送文本并按回车，write 只发送原始字节；close 关闭标准输入；kill 终止进程。子智能体可用 handoff 将自己启动的进程交给父智能体，并用 data 简述用途；此后完成通知发给父智能体。未移交的子进程在子智能体结束时终止，通知也不会传给父智能体。"
     ),
     "parameters": {
         "type": "object",
@@ -2059,24 +2049,24 @@ PROCESS_SCHEMA = {
             },
             "session_id": {
                 "type": "string",
-                "description": "From terminal background output; any unique prefix works ('4dae' for proc_4dae56ca81f6). Required except for 'list'."
+                "description": "取自 terminal 的后台执行结果，支持能唯一匹配的前缀，如 '4dae' 对应 proc_4dae56ca81f6。除 list 外必填。"
             },
             "data": {
                 "type": "string",
-                "description": "Stdin text for write/submit; purpose sentence for handoff."
+                "description": "write 或 submit 要发送的标准输入文本；handoff 时填写一句用途说明。"
             },
             "timeout": {
                 "type": "integer",
-                "description": "Max seconds for 'wait'.",
+                "description": "wait 最多等待的秒数。",
                 "minimum": 1
             },
             "offset": {
                 "type": "integer",
-                "description": "Log line offset (default: last 200)."
+                "description": "日志行偏移，默认读取最后 200 行。"
             },
             "limit": {
                 "type": "integer",
-                "description": "Max log lines.",
+                "description": "最多返回的日志行数。",
                 "minimum": 1
             }
         },

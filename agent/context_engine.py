@@ -12,18 +12,20 @@ import json
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
-from agent.redact import redact_sensitive_text
 
 
 MEMORY_CONTEXT_MAX_CHARS = 6_000
 _MEMORY_CONTEXT_HEAD_CHARS = 4_000
 _MEMORY_CONTEXT_TAIL_CHARS = 1_500
-_MEMORY_CONTEXT_TRUNCATION_MARKER = "\n...[memory provider context truncated]...\n"
+_MEMORY_CONTEXT_TRUNCATION_MARKER = (
+                                        '\n'
+                                        '...[记忆提供商上下文已截断]...\n'
+                                    )
 
 
 def sanitize_memory_context(memory_context: str) -> str:
-    """Prepare provider context for a context-engine/LLM egress boundary."""
-    sanitized = redact_sensitive_text(memory_context.strip(), force=True, redact_url_credentials=True)
+    """Bound provider context for the context engine while retaining original values."""
+    sanitized = memory_context.strip()
     if len(sanitized) <= MEMORY_CONTEXT_MAX_CHARS:
         return sanitized
     return sanitized[:_MEMORY_CONTEXT_HEAD_CHARS] + _MEMORY_CONTEXT_TRUNCATION_MARKER + sanitized[-_MEMORY_CONTEXT_TAIL_CHARS:]

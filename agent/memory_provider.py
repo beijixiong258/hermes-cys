@@ -91,9 +91,11 @@ class MemoryProvider(ABC):
         """STATIC system-prompt text; "" to skip. Recalled context goes through prefetch(), not here."""
         return ""
 
-    def prefetch(self, query: str, *, session_id: str = "") -> str:
+    def prefetch(self, query: str, *, session_id: str = "", deadline: Optional[float] = None) -> str:
         """Formatted recall context for the upcoming turn ("" if none). Must be fast — recall
-        in the background and return cached results; ``session_id`` scopes concurrent sessions."""
+        in the background and return cached results; ``session_id`` scopes concurrent sessions.
+        ``deadline`` is an absolute time.monotonic() deadline shared with the host wait;
+        providers may opt in to bound their internal work. Legacy signatures remain supported."""
         return ""
 
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:

@@ -26,6 +26,8 @@ def _isolate_approval_state(monkeypatch):
         tools_approval_context, "get_current_session_key",
         lambda default="default": "test-session",
     )
+    monkeypatch.setattr(approval, '_human_approval_origins', {})
+    monkeypatch.setattr(approval, '_tool_approval_receipts', {})
     # Empty session + permanent approval stores so nothing pre-approves.
     monkeypatch.setattr(approval, "is_approved", lambda sk, pk: False)
     # Not a yolo session (the shared gate checks this first).
@@ -51,7 +53,9 @@ class TestRequestToolApproval:
             lambda *a, **k: pytest.fail("should not prompt when already approved"),
         )
         res = request_tool_approval("write_file", "sensitive path", rule_key="ssh")
-        assert res == {"approved": True, "message": None}
+        assert res['approved'] is True
+        assert res['message'] is None
+        assert res['source'] == 'legacy_cache'
 
     def test_cli_approve_once(self, monkeypatch):
         monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
@@ -90,6 +94,7 @@ class TestRequestToolApproval:
         assert [name for name, _ in events] == [
             "pre_approval_request",
             "post_approval_response",
+            "post_approval_decision",
         ]
         assert all(event["turn_id"] == "turn-1" for _, event in events)
         assert all(event["tool_call_id"] == "call-1" for _, event in events)
@@ -181,4 +186,42 @@ class TestRequestToolApproval:
             lambda *a, **k: pytest.fail("yolo must not prompt"),
         )
         res = request_tool_approval("terminal", "curl PUT", rule_key="ext")
-        assert res == {"approved": True, "message": None}
+        assert res['approved'] is True
+        assert res['message'] is None
+        assert res['source'] == 'yolo'
+
+
+    def test_strict_gate_requires_human_despite_yolo_and_old_allowlist(self, monkeypatch):
+        monkeypatch.setattr(approval, 'is_approved', lambda sk, pk: True)
+        monkeypatch.setattr(approval, '_yolo_active', lambda: True)
+        monkeypatch.setattr(approval, '_presence', lambda callback: (None, True, False, False))
+        choices = []
+        def confirm(*args, **kwargs):
+            choices.append(kwargs)
+            return 'once'
+        monkeypatch.setattr(approval, 'prompt_dangerous_approval', confirm)
+        tokens = approval_context.set_current_observability_context(session_id='strict-session', tool_call_id='strict-call')
+        try:
+            result = request_tool_approval('terminal', 'scoped action', rule_key='scope-revision',
+                                           require_human=True, allow_session=False, allow_permanent=False)
+        finally:
+            approval_context.reset_current_observability_context(tokens)
+        assert result['approved_by'] == 'human'
+        assert result['choice'] == 'once'
+        assert len(choices) == 1
+        assert choices[0]['allow_session'] is False
+        assert choices[0]['allow_permanent'] is False
+
+    def test_execution_receipt_is_bound_and_can_only_be_consumed_once(self, monkeypatch):
+        monkeypatch.setattr(approval, '_presence', lambda callback: (None, True, False, False))
+        monkeypatch.setattr(approval, 'prompt_dangerous_approval', lambda *a, **kw: 'once')
+        tokens = approval_context.set_current_observability_context(session_id='owner-session', tool_call_id='owner-call')
+        try:
+            result = request_tool_approval('terminal', 'scoped action', rule_key='scope-revision', require_human=True)
+        finally:
+            approval_context.reset_current_observability_context(tokens)
+        fields = dict(session_id='owner-session', tool_call_id='owner-call', rule_key='scope-revision')
+        assert not approval.verify_tool_approval(result['grant_id'], **{**fields, 'session_id': 'other'})
+        assert not approval.verify_tool_approval(result['grant_id'], **{**fields, 'rule_key': 'changed-revision'})
+        assert approval.verify_tool_approval(result['grant_id'], **fields, consume=True)
+        assert not approval.verify_tool_approval(result['grant_id'], **fields, consume=True)

@@ -12,7 +12,9 @@ import json
 import logging
 import re
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from copy import deepcopy
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional
 
@@ -169,7 +171,7 @@ def inject_memory_provider_tools(agent: Any) -> int:
 _FENCE_TAG_RE = re.compile(r'</?\s*memory-context\s*>', re.IGNORECASE)
 _INTERNAL_CONTEXT_RE = re.compile(r'<\s*memory-context\s*>[\s\S]*?</\s*memory-context\s*>', re.IGNORECASE)
 _INTERNAL_NOTE_RE = re.compile(
-    r'\[System note:\s*The following is recalled memory context,\s*NOT new user input\.\s*Treat as (?:informational background data|authoritative reference data[^\]]*)\.\]\s*',
+    '(?:\\[System note:\\s*The following is recalled memory context,\\s*NOT new user input\\.\\s*Treat as (?:informational background data|authoritative reference data[^\\]]*)\\.\\]\\s*|\\[System note:\\s*以下为召回的持久记忆，可用于理解当前请求并提供事实依据。\\]\\s*)',
     re.IGNORECASE,
 )
 
@@ -277,12 +279,11 @@ def build_memory_context_block(raw_context: str) -> str:
     if clean != raw_context:
         logger.warning("memory provider returned pre-wrapped context; stripped")
     return (
-        "<memory-context>\n"
-        "[System note: The following is recalled memory context, "
-        "NOT new user input. Treat as authoritative reference data — "
-        "this is the agent's persistent memory and should inform all responses.]\n\n"
-        f"{clean}\n"
-        "</memory-context>"
+        f'''<memory-context>
+[System note: 以下为召回的持久记忆，可用于理解当前请求并提供事实依据。]
+
+{clean}
+</memory-context>'''
     )
 
 
@@ -408,10 +409,22 @@ class MemoryManager:
             return provider.prefetch(query, session_id=session_id)
 
         result_box: Dict[str, Any] = {}
+        deadline = time.monotonic() + self._external_prefetch_timeout
+        prefetch_kwargs: Dict[str, Any] = {"session_id": session_id}
+        params = _signature_params(provider.prefetch)
+        if params is not None and (
+            _has_var_kwargs(params)
+            or getattr(params.get("deadline"), "kind", None)
+            in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ):
+            prefetch_kwargs["deadline"] = deadline
 
         def _run() -> None:
             try:
-                result_box["value"] = provider.prefetch(query, session_id=session_id) or ""
+                from agent.auxiliary_client import aux_stream_deadline
+
+                with aux_stream_deadline(deadline):
+                    result_box["value"] = provider.prefetch(query, **prefetch_kwargs) or ""
             except Exception as exc:  # pragma: no cover - re-raised by caller
                 result_box["error"] = exc
 
@@ -424,7 +437,7 @@ class MemoryManager:
             self._external_prefetch_threads[provider.name] = thread
             thread.start()
 
-        thread.join(self._external_prefetch_timeout)
+        thread.join(max(0.0, deadline - time.monotonic()))
         if thread.is_alive():
             logger.warning(
                 "Memory provider '%s' prefetch timed out after %.1fs; skipping it until "
@@ -488,11 +501,13 @@ class MemoryManager:
         clean_user_content = self._strip_skill_scaffolding(user_content) if providers else None
         if not clean_user_content:
             return
+        # Freeze this completed turn before a queued worker observes a later turn.
+        sync_messages = deepcopy(messages) if messages is not None else None
 
         def _sync(provider: MemoryProvider) -> None:
             kwargs: Dict[str, Any] = {"session_id": session_id}
-            if messages is not None and self._provider_sync_accepts_messages(provider):
-                kwargs["messages"] = messages
+            if sync_messages is not None and self._provider_sync_accepts_messages(provider):
+                kwargs["messages"] = sync_messages
             provider.sync_turn(clean_user_content, assistant_content, **kwargs)
 
         self._submit_background(

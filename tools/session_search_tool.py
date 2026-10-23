@@ -562,19 +562,7 @@ def check_session_search_requirements() -> bool:
 SESSION_SEARCH_SCHEMA = {
     "name": "session_search",
     "description": (
-        "Recall past conversations: search or read old Hermes sessions (FTS5), or "
-        "scroll inside one. Four shapes, picked by args: `query` = discovery "
-        "(top-N matching sessions, top result fully hydrated); `session_id` + "
-        "`around_message_id` = scroll (window of messages around an anchor); "
-        "`session_id` alone = read a whole session — how you resolve an "
-        "`@session:<profile>/<id>` link (split on '/' into profile + id); no "
-        "args = browse recent sessions. Results are actual DB messages, no LLM. "
-        "Searches conversation history ONLY — when the user gave a direct "
-        "source (URL, file, contact, live system), inspect that first; never "
-        "conclude 'not found' from history alone. Use for questions about past "
-        "conversations: 'what did we do about X', 'where did we leave Y'. When "
-        "referring the user to a session, write its `link` value verbatim "
-        "inline (it renders as a titled link)."
+        "查找或阅读历史 Hermes 会话，底层使用 FTS5。query 搜索最相关的会话，并完整展开首项；session_id 配合 around_message_id 读取指定消息附近的窗口；仅 session_id 读取整个会话，也用于打开 @session:<profile>/<id> 链接，按 '/' 拆分配置档案与编号；无参数时浏览最近会话。结果来自真实数据库消息，不调用 LLM。仅检索聊天历史；用户提供了 URL、文件、联系人或实时系统等直接来源时，应先查看直接来源，不能仅凭历史检索判断信息不存在。向用户引用会话时，原样输出结果中的 link，界面会渲染为带标题的链接。"
     ),
     "parameters": {
         "type": "object",
@@ -582,18 +570,13 @@ SESSION_SEARCH_SCHEMA = {
             "query": {
                 "type": "string",
                 "description": (
-                    "Search query (discovery shape). Keywords, phrases, or boolean "
-                    "expressions to find in past sessions. Omit to browse recent "
-                    "sessions. Ignored when session_id + around_message_id are set "
-                    "(scroll shape)."
+                    "历史检索的关键词、短语或布尔表达式。省略时浏览最近会话；同时提供 session_id 和 around_message_id 时忽略。"
                 ),
             },
             "limit": {
                 "type": "integer",
                 "description": (
-                    "Discovery shape only. Max sessions to return (default 3, max 10). "
-                    "Bump to 5–10 when the topic likely spans several sessions and you "
-                    "want to pick the right one to scroll into."
+                    "仅用于搜索，最多返回的会话数，默认 3、最大 10。话题可能跨多个会话时可设为 5–10，再选择需要展开的会话。"
                 ),
                 "default": 3,
             },
@@ -601,62 +584,46 @@ SESSION_SEARCH_SCHEMA = {
                 "type": "string",
                 "enum": ["newest", "oldest"],
                 "description": (
-                    "Discovery shape only. Temporal bias on top of FTS5 ranking: omit "
-                    "for relevance-only (exploratory recall), 'newest' for "
-                    "\"where did we leave X\", 'oldest' for \"how did X start\"."
+                    "仅用于搜索，在 FTS5 相关度上增加时间偏好。省略时只按相关度；newest 适合查询最新进展，oldest 适合追溯起点。"
                 ),
             },
             "detail": {
                 "type": "string",
                 "enum": ["adaptive", "full"],
                 "description": (
-                    "Discovery shape only. 'adaptive' (default) fully hydrates the "
-                    "top-ranked result and returns only the exact anchor message for "
-                    "lower-ranked results. 'full' returns bookends and the complete "
-                    "anchored window for every result."
+                    "仅用于搜索。adaptive（默认）完整展开首项，其余仅返回匹配锚点消息；full 为每项返回会话首尾及完整锚点窗口。"
                 ),
                 "default": "adaptive",
             },
             "session_id": {
                 "type": "string",
                 "description": (
-                    "Scroll shape. Session to read inside. Use the session_id returned "
-                    "from a prior discovery call. Must be paired with "
-                    "around_message_id."
+                    "要读取的会话编号，取自此前检索结果；读取附近消息时与 around_message_id 配合使用。"
                 ),
             },
             "around_message_id": {
                 "type": "integer",
                 "description": (
-                    "Scroll shape. Message id to center the window on — use "
-                    "match_message_id from a discovery result, or any id from a "
-                    "prior window."
+                    "消息窗口的中心编号，可用检索结果的 match_message_id，或此前窗口中的任意消息编号。"
                 ),
             },
             "window": {
                 "type": "integer",
                 "description": (
-                    "Scroll shape only. Messages to return on each side of the anchor "
-                    "(anchor itself always included). Clamped to [1, 20]. Default 5."
+                    "读取消息窗口时，锚点前后各返回的消息数。锚点始终包含，范围 1–20，默认 5。"
                 ),
                 "default": 5,
             },
             "role_filter": {
                 "type": "string",
                 "description": (
-                    "Optional. Comma-separated roles to include. Discovery defaults to "
-                    "'user,assistant' (tool output is usually noise). Pass "
-                    "'user,assistant,tool' to include tool output (debugging tool "
-                    "behaviour) or 'tool' to search tool output only."
+                    "可选，逗号分隔的消息角色。搜索默认 user,assistant；需要工具输出时传 user,assistant,tool，仅检索工具输出时传 tool。"
                 ),
             },
             "profile": {
                 "type": "string",
                 "description": (
-                    "Optional. Read sessions from another Hermes profile's database "
-                    "(read-only). Use when resolving an `@session:<profile>/<id>` link: "
-                    "pass the profile segment here with session_id as the id segment. "
-                    "Omit to use the current profile."
+                    "可选，只读访问另一个 Hermes 配置档案的会话数据库。打开 @session:<profile>/<id> 链接时，此项传 profile，session_id 传 id。省略时使用当前配置档案。"
                 ),
             },
         },

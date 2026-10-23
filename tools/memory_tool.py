@@ -262,28 +262,7 @@ def apply_memory_pending(payload: Dict[str, Any], store: "MemoryStore") -> Dict[
 MEMORY_SCHEMA = {
     "name": "memory",
     "description": (
-        "Save durable facts to persistent memory that survive across sessions. Memory is "
-        "injected into every future turn, so keep entries compact and high-signal.\n\n"
-        "HOW: make ALL your changes in ONE call via an 'operations' array (each item: "
-        "{action, content?, old_text?}). The batch applies atomically and the char limit is "
-        "checked only on the FINAL result — so a single call can remove/replace stale entries "
-        "to free room AND add new ones, even when an add alone would overflow. The response "
-        "reports current/limit chars and confirms completion; one batch call finishes the "
-        "update, so don't repeat it. Use the bare action/content/old_text fields only for a "
-        "single lone change.\n\n"
-        "WHEN: only for facts that apply to EVERY session regardless of task: who the user "
-        "is, stable environment facts, standing conventions with no task home. Anything "
-        "learned while doing a task (procedures, pitfalls, and the user's preferences and "
-        "corrections for that kind of work) belongs in the task's skill via skill_manage, "
-        "where it loads only when relevant; memory is injected into every turn and must "
-        "stay small.\n\n"
-        "IF FULL: an add is rejected with the current entries shown. Reissue as ONE batch that "
-        "removes or shortens enough stale entries and adds the new one together.\n\n"
-        "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
-        "notes (environment, conventions, tool quirks, lessons).\n\n"
-        "SKIP: trivial/obvious info, easily re-discovered facts, raw data dumps, task progress, "
-        "completed-work logs, temporary TODO state (use session_search for those). Reusable "
-        "procedures belong in a skill, not memory."
+        "保存跨会话长期有效的事实。记忆会注入后续每轮对话，因此条目应简短、信息密度高。\n\n多项修改放进一次 operations 调用，每项格式为 {action, content?, old_text?}。整批原子执行，只检查最终字符预算，可同时删改过时条目并补充新条目。结果会报告当前字数、上限和完成状态，成功后无需重复调用。仅有一项修改时可直接使用 action、content 和 old_text。\n\n仅记录适用于所有任务的用户身份、稳定环境事实及长期约定。任务相关的流程、问题、偏好和纠正写入对应技能，通过 skill_manage 按需加载。空间不足时，将压缩或移除旧条目与新增条目合并为一次操作。\n\nuser 保存用户身份、偏好和表达风格；memory 保存环境、约定、工具特点及经验。略过显而易见或易于重新查明的信息；原始数据、任务进度、完成记录和临时待办留在会话历史，需要时用 session_search 查找。可复用流程保存为技能。"
     ),
     "parameters": {
         "type": "object",
@@ -291,39 +270,37 @@ MEMORY_SCHEMA = {
             "action": {
                 "type": "string",
                 "enum": ["add", "replace", "remove"],
-                "description": "The action to perform (single-op shape). Omit when using 'operations'."
+                "description": "单项操作的类型。使用 operations 时省略。"
             },
             "target": {
                 "type": "string",
                 "enum": ["memory", "user"],
-                "description": "Which memory store: 'memory' for personal notes, 'user' for user profile."
+                "description": "记忆目标：memory 为个人笔记，user 为用户资料。"
             },
             "content": {
                 "type": "string",
-                "description": "The entry content. Required for 'add' and 'replace' (single-op shape). Alias: 'new_text' is also accepted (mirrors old_text)."
+                "description": "单项 add 或 replace 必填的条目内容；也接受与 old_text 对应的别名 new_text。"
             },
             "old_text": {
                 "type": "string",
-                "description": "REQUIRED for 'replace' and 'remove' (single-op shape): a short unique substring identifying the existing entry to modify. Omit only for 'add'."
+                "description": "单项 replace 或 remove 必填：用于唯一定位现有条目的短子串。仅 add 可省略。"
             },
             "new_text": {
                 "type": "string",
-                "description": "Alias for 'content' (single-op shape). Provided so the replace/remove old_text/new_text pairing works; if both are set, 'content' wins."
+                "description": "单项操作中 content 的别名，便于与 old_text 配对；两者同时设置时以 content 为准。"
             },
             "operations": {
                 "type": "array",
                 "description": (
-                    "Batch shape: a list of operations applied atomically in one call "
-                    "against the final char budget. Preferred when making multiple changes "
-                    "or consolidating to make room. Each item is {action, content?, old_text?}."
+                    "原子执行的批量操作数组，只检查最终字符预算。多项修改或整理空间时优先使用，每项格式为 {action, content?, old_text?}。"
                 ),
                 "items": {
                     "type": "object",
                     "properties": {
                         "action": {"type": "string", "enum": ["add", "replace", "remove"]},
-                        "content": {"type": "string", "description": "Entry content for add/replace. Alias: 'new_text'."},
-                        "new_text": {"type": "string", "description": "Alias for 'content' in a batch op."},
-                        "old_text": {"type": "string", "description": "Substring identifying the entry for replace/remove."},
+                        "content": {"type": "string", "description": "add 或 replace 的条目内容，也可使用别名 new_text。"},
+                        "new_text": {"type": "string", "description": "批量操作中 content 的别名。"},
+                        "old_text": {"type": "string", "description": "replace 或 remove 用于定位条目的子串。"},
                     },
                     "required": ["action"],
                 },
@@ -336,11 +313,10 @@ MEMORY_SCHEMA = {
 
 # Schema text when only one built-in store is enabled: (target description, TARGETS replacement).
 _SINGLE_TARGET_TEXT = {
-    ("memory",): ("The enabled built-in store: 'memory' for personal notes.",
-                  "TARGET: only 'memory' is enabled for personal notes (environment, conventions, "
-                  "tool quirks, lessons)."),
-    ("user",): ("The enabled built-in store: 'user' for user profile.",
-                "TARGET: only 'user' is enabled for user profile facts (name, role, preferences, style).")}
+    ("memory",): ("已启用的内置存储：memory，用于个人笔记。",
+                  "仅启用 memory，保存环境、约定、工具特点及经验。"),
+    ("user",): ("已启用的内置存储：user，用于用户资料。",
+                "仅启用 user，保存用户身份、偏好和表达风格。")}
 
 
 def _build_memory_schema_overrides() -> Dict[str, Any]:
@@ -354,8 +330,7 @@ def _build_memory_schema_overrides() -> Dict[str, Any]:
     if narrowed := _SINGLE_TARGET_TEXT.get(tuple(targets)):
         target_schema["description"], replacement = narrowed
         description = description.replace(
-            "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
-            "notes (environment, conventions, tool quirks, lessons).", replacement)
+            "user 保存用户身份、偏好和表达风格；memory 保存环境、约定、工具特点及经验。", replacement)
     return {"description": description, "parameters": parameters}
 
 
