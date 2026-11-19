@@ -19,7 +19,7 @@ from pathlib import Path
 
 _PROTOCOL_HEADING = "## Messaging other agents"
 # The legacy section through the next H2 heading (or EOF), plus the blank lines before it.
-_LEGACY_PROTOCOL_RE = re.compile(r"\n*" + re.escape(_PROTOCOL_HEADING) + r"[ \t]*\n.*?(?=\n## |\Z)", re.S)
+_LEGACY_PROTOCOL_RE = re.compile(r"\n*" + re.escape(_PROTOCOL_HEADING) + r"[ \t]*\n.*?(?=\n## |\Z)", re.DOTALL)
 
 
 def strip_legacy_protocol(text: str) -> str:
@@ -38,8 +38,9 @@ _cached: dict[str, str] = {}
 
 
 def _default_home() -> str:
-    """Ambient HERMES_HOME (env, else ~/.hermes) as a string."""
-    return os.getenv("HERMES_HOME") or os.path.expanduser("~/.hermes")
+    """Ambient process HERMES_HOME (env, else the platform default) as a string."""
+    from hermes_constants import get_process_hermes_home
+    return str(get_process_hermes_home())
 
 
 def _resolve_home(home: str | os.PathLike | None) -> Path:
@@ -69,9 +70,23 @@ def _handle(name: str) -> str:
 
 
 def _roster(root: Path) -> list[tuple[str, Path]]:
-    """(name, dir) for the default profile + every named profile, sorted."""
+    """(name, dir) for the default profile + every live named profile, sorted. Same identity
+    predicate as ``profile list``: infra dirs (``sessions/``, ``logs/``) and tombstones are not
+    teammates (#99392), and neither is a marker-carrying dir whose name is not a profile id —
+    a parked backup or staging dir must never become a ``message_agent`` target (#116905)."""
+    from hermes_constants import PROFILE_ID_RE, named_profile_is_live
+
     profiles = root / "profiles"
-    named = _swallow(lambda: [(c.name, c) for c in sorted(profiles.iterdir()) if c.is_dir()] if profiles.is_dir() else [], [])
+    named = _swallow(
+        lambda: [
+            (c.name, c)
+            for c in sorted(profiles.iterdir())
+            if c.name != "default" and PROFILE_ID_RE.match(c.name) and named_profile_is_live(c)
+        ]
+        if profiles.is_dir()
+        else [],
+        [],
+    )
     return [("default", root), *named]
 
 
@@ -81,10 +96,10 @@ def _read_yaml_dict(path: Path, needle: str | None = None) -> dict | None:
     def _load():
         if not path.is_file():
             return None
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
         if needle is not None and needle not in raw:
             return None
-        import yaml
+        import hermes_yaml as yaml
 
         data = yaml.safe_load(raw)
         return data if isinstance(data, dict) else None
@@ -126,14 +141,68 @@ def _bullet(handle: str, *parts: str) -> str:
 
 def _profile_role(profile_dir: Path) -> str:
     """Teammate role line: Bot Mode title — profile description; tells a teammate
-    WHO to message for a job. Single-line, ≤160 chars, "" when neither. Never raises."""
+    WHO to message for a job. A friendly ``display_name`` (``hermes profile rename``) that
+    differs from both the folder id and the title leads the line, so an untagged
+    "talk to Scribe" maps to the folder handle without a disk search (#100671).
+    Single-line, ≤160 chars, "" when nothing. Never raises."""
     def _role() -> str:
         data = _read_yaml_dict(profile_dir / "profile.yaml") or {}
-        line = _role_line(str((_bots_meta(data) or {}).get("title") or "").strip(),
-                          str(data.get("description") or "").strip())
+        title = str((_bots_meta(data) or {}).get("title") or "").strip()
+        display = str(data.get("display_name") or "").strip()
+        if display.lower() in (profile_dir.name.lower(), title.lower()):
+            display = ""
+        line = _role_line(display, title, str(data.get("description") or "").strip())
         return " ".join(line.split())[:160]
 
     return _swallow(_role, "")
+
+
+def _friendly_names(profile_dir: Path) -> tuple[str, str]:
+    """(Bot Mode title, profile.yaml ``display_name``) for a profile, "" when unset. Never raises."""
+    def _read() -> tuple[str, str]:
+        data = _read_yaml_dict(profile_dir / "profile.yaml") or {}
+        return (str((_bots_meta(data) or {}).get("title") or "").strip(),
+                str(data.get("display_name") or "").strip())
+
+    return _swallow(_read, ("", ""))
+
+
+def _display_name(name: str, profile_dir: Path) -> str:
+    """Human-facing sender name, in the Desktop's ``botFriendlyNames`` order: Bot Mode title,
+    then profile.yaml ``display_name`` (``hermes profile rename``), else the @handle — the
+    renamed primary signs as ``Maia (@hermes)``, not ``hermes (@hermes)`` (#89720)."""
+    return next((n for n in _friendly_names(profile_dir) if n), None) or _handle(name)
+
+
+# Tokens the Desktop mention parser reserves; a bot titled "Hermes" never hijacks @hermes.
+_RESERVED_ALIASES = frozenset({"all", "everyone", "user", "default", "hermes"})
+
+
+def alias_forms(value: str) -> set[str]:
+    """Lower-cased mention forms of a friendly name, mirroring the Desktop's
+    ``mentionNameForms``: slugified (``"Dr. Foo"`` → ``dr-foo``, what autocomplete inserts)
+    and collapsed (``drfoo``). Reserved tokens and empty forms are dropped."""
+    name = str(value or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9_-]+", "-", name).strip("-")
+    collapsed = re.sub(r"[^a-z0-9_-]+", "", name)
+    return {f for f in (slug, collapsed)
+            if f and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", f) and f not in _RESERVED_ALIASES}
+
+
+def local_alias_map(root: Path) -> dict[str, set[str]]:
+    """``alias form → {folder ids}`` for every local profile's friendly names (profile.yaml
+    ``display_name`` and the Bot Mode title). Folder ids themselves are not aliases: the
+    caller matches those first, so a target that is an exact folder id always addresses that
+    folder — a friendly name colliding with ANOTHER folder id never steals it. Ambiguity
+    (one alias form shared by several profiles) surfaces as a multi-id set. Never raises."""
+    def _build() -> dict[str, set[str]]:
+        aliases: dict[str, set[str]] = {}
+        for name, profile_dir in _roster(root):
+            for form in set().union(*(alias_forms(f) for f in _friendly_names(profile_dir))):
+                aliases.setdefault(form, set()).add(name)
+        return aliases
+
+    return _swallow(_build, {})
 
 
 def _peers(root: Path) -> list[str]:
@@ -156,6 +225,12 @@ def _remote_roster(root: Path) -> list[dict]:
     return _swallow(_read, [])
 
 
+def local_taken_forms(root: Path) -> set[str]:
+    """Bare forms this gateway's own profiles answer to (handles + friendly-name slugs); a remote
+    row must not be offered under any of them, since local resolution wins (``_resolve_local_name``)."""
+    return {_handle(name) for name, _d in _roster(root)} | set(local_alias_map(root))
+
+
 def _remote_paragraph(root: Path) -> str:
     """Addendum for agents on OTHER connected machines; only when the relay roster is non-empty."""
     roster = _remote_roster(root)
@@ -164,15 +239,12 @@ def _remote_paragraph(root: Path) -> str:
     from tools.bot_relay import remote_target_forms
 
     lines = [
-        _bullet(f"@{form}", f'''位于 {row['connection_label'] or row['connection_id']}''', row["title"], row["description"])
-        for row, form in zip(roster, remote_target_forms(roster))
+        _bullet(f"@{form}", f"on {row['connection_label'] or row['connection_id']}", row["title"], row["description"])
+        for row, form in zip(roster, remote_target_forms(roster, local_taken_forms(root)))
     ]
     return (
-        (
-            '\n'
-            '\n'
-            '其他已连接机器上的队友（通过桌面中继访问，与本机队友一样使用 message_agent，回复同样以完成通知到达）：\n'
-        ) + "\n".join(lines)
+        "\n\n其他已连接机器上的队友：可通过 Desktop 中继用 message_agent 发送消息，"
+        "回复以完成通知返回；reply_delivery=\"poll\" 时按返回指令读取。\n" + "\n".join(lines)
     )
 
 
@@ -199,13 +271,14 @@ def _build_section(home: Path) -> str:
     roster_block = "\n".join(roster_lines) or '- （暂无队友）'
 
     return (
-        f'''{_PROTOCOL_HEADING}
-当前安装运行 Bot Mode，每个 Hermes profile 都是一位智能体队友，各自有一个固定的“Bot Chat”会话。可用 message_agent 给队友发私信。发送后立即返回投递确认，不会同步返回回复；结束本轮后，回复会以后台进程完成通知唤醒你，再注明回复者转告用户。自己组织消息，说明需要队友完成什么。用户说“问某人”或“告诉某人……”时，从下方名单选择最相关的队友，用 message_agent 交接，收到回复后说明是哪位队友回答。默认只联系一位明确相关的队友；用户要求多人协作时再分派。
-收到 “Message from 🤖 <name> (@<handle>):” 时，这是队友消息；用 message_agent 向其 handle 简洁回复。纯告知且没有补充内容时可以不回复，避免互相反复确认。
-你的 handle 是 `@{_handle(me)}`。当前队友名单与 profile 中的角色：
-{roster_block}'''
-        + _remote_paragraph(root)
-        + _peer_paragraph(root)
+        f"{_PROTOCOL_HEADING}\n"
+        "当前安装使用 Bot Mode：每个 Hermes Profile 是一个队友，拥有固定 Bot Chat，可通过 message_agent 私信。"
+        "发送后立即返回确认而非回复；通常结束本轮后由后台完成通知唤醒，再向用户转述并标明回复者。"
+        "若确认中 reply_delivery=\"poll\"，先按返回的 process(action=\"wait\") 指令读取。"
+        "用户要求询问或转告某个智能体时，从下方名单选择目标并组织完整消息。\n"
+        "收到 Message from 🤖 <name> (@<handle>): 表示队友来信，可用 message_agent 简洁回复；纯通知无需重复确认。\n"
+        f"你是 `@{_handle(me)}`。当前队友及其角色：\n{roster_block}"
+        + _remote_paragraph(home) + _peer_paragraph(root)
     )
 
 
@@ -222,19 +295,50 @@ def get_bot_mode_protocol_section(home: str | os.PathLike | None = None, *, forc
 
 # ── capability epoch ─────────────────────────────────────────────────────────
 # Bot Chat sessions are effectively eternal, so "build the prompt once" would strand
-# capability changes (skills, toolsets, MCP, SOUL, roster, peers) forever. The fingerprint
-# hashes exactly that surface; the built prompt embeds it and agent/conversation_loop.py
-# rebuilds only when the stored epoch differs from disk — once per change, never per-turn drift.
+# capability changes (skills, toolsets, MCP, SOUL, roster, peers, model capability
+# overrides that change the prompt) forever. The fingerprint hashes exactly that
+# surface; the built prompt embeds it and agent/conversation_loop.py rebuilds only
+# when the stored epoch differs from disk — once per change, never per-turn drift.
 
 _EPOCH_PREFIX = "Capability epoch: "
 _EPOCH_RE_TEXT = r"Capability epoch: ([0-9a-f]{12})"
 
 
+def _model_prompt_capability_surface(model_cfg: object) -> dict:
+    """``model.*`` overrides whose flip changes a rebuilt prompt, coerced like their consumers.
+
+    ``supports_vision`` uses image routing's strict bool so YAML ``yes`` and ``true`` share
+    one epoch. ``context_length`` is the cap ``build_system_prompt_parts`` uses to truncate
+    context files. Routing keys (provider, default, base_url) are identity lines, not this
+    surface — and no model id is special-cased.
+    """
+    from agent.image_routing import _coerce_capability_bool
+
+    if not isinstance(model_cfg, dict):
+        model_cfg = {}
+    raw_ctx = model_cfg.get("context_length")
+    ctx = None
+    # bool is an int subclass; ``context_length: true`` is not a window.
+    if isinstance(raw_ctx, bool):
+        ctx = None
+    elif isinstance(raw_ctx, int):
+        ctx = raw_ctx if raw_ctx > 0 else None
+    elif isinstance(raw_ctx, str) and raw_ctx.strip().isdigit():
+        parsed = int(raw_ctx.strip())
+        ctx = parsed if parsed > 0 else None
+    return {
+        "supports_vision": _coerce_capability_bool(model_cfg.get("supports_vision")),
+        "context_length": ctx,
+    }
+
+
 def capability_fingerprint(home: str | os.PathLike | None = None) -> str:
     """12-hex digest of the capability surface for ``home``'s profile: disabled skills +
-    enabled toolsets + MCP config, SOUL.md bytes, installed skill names, the Bot-Mode roster
-    (+ roles), peers and the relay roster. Deliberately NOT cached — the point is detecting
-    on-disk drift against a stored prompt's epoch. Never raises ("unavailable" on failure)."""
+    enabled toolsets + MCP config, model capability overrides that change the prompt
+    (``supports_vision``, ``context_length``), SOUL.md bytes, installed skill names, the
+    Bot-Mode roster (+ roles), peers and the relay roster. Deliberately NOT cached — the
+    point is detecting on-disk drift against a stored prompt's epoch. Never raises
+    ("unavailable" on failure)."""
     import hashlib
     import json
 
@@ -244,6 +348,7 @@ def capability_fingerprint(home: str | os.PathLike | None = None) -> str:
     try:
         # Canonical loader (managed overlay + env expansion + normalization),
         # scoped to the bot's home via the override the loaders already honor.
+        from agent.skill_utils import parse_config_string_list
         from hermes_cli.config import load_config_readonly
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
@@ -253,9 +358,16 @@ def capability_fingerprint(home: str | os.PathLike | None = None) -> str:
         finally:
             reset_hermes_home_override(token)
         skills_cfg = cfg.get("skills") if isinstance(cfg.get("skills"), dict) else {}
-        tools_cfg = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
+        model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+        surface["model_capabilities"] = _model_prompt_capability_surface(model_cfg)
         surface["disabled_skills"] = sorted(str(s).lower() for s in (skills_cfg.get("disabled") or []))
-        surface["enabled_toolsets"] = sorted(str(t) for t in (tools_cfg.get("enabled_toolsets") or []))
+        # The live selection is platform_toolsets.<platform> minus agent.disabled_toolsets;
+        # tools.enabled_toolsets is written by no surface, so watching it left Bot Chats
+        # blind to `hermes tools enable/disable` (#124211). Raw slices: an edit that leaves
+        # the effective selection unchanged costs one spurious rebuild at most.
+        agent_cfg = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
+        surface["platform_toolsets"] = json.dumps(cfg.get("platform_toolsets") or {}, sort_keys=True, default=str)
+        surface["disabled_toolsets"] = sorted(parse_config_string_list(agent_cfg.get("disabled_toolsets")))
         mcp = cfg.get("mcp_servers")
         surface["mcp"] = json.dumps(mcp, sort_keys=True, default=str) if isinstance(mcp, dict) else ""
     except Exception:
@@ -269,7 +381,17 @@ def capability_fingerprint(home: str | os.PathLike | None = None) -> str:
         skills_root = resolved / "skills"
         if not skills_root.is_dir():
             return []
-        return sorted(str(p.parent.relative_to(skills_root)) for p in skills_root.glob("**/SKILL.md"))
+        # The same walk every other reader of this tree uses (skills_list/skill_view, the prompt's
+        # skills index, skill_count): it prunes EXCLUDED_SKILL_DIRS — ``.archive``, ``.curator_backups``,
+        # ``node_modules`` … — and each skill's support dirs. A raw ``**/SKILL.md`` glob counted files
+        # the model can never invoke, so archiving a skill, or the curator writing a backup, flipped the
+        # epoch and forced every Bot Chat to rebuild a system prompt whose skills index had not changed.
+        # iter_skill_index_files is also org-token-gated, so the epoch moves on an org switch as well —
+        # intended: a different org sees a different skills index, so it needs a different prompt.
+        from agent.skill_utils import iter_skill_index_files
+
+        return sorted(str(p.parent.relative_to(skills_root))
+                      for p in iter_skill_index_files(skills_root, "SKILL.md"))
 
     surface["soul"] = _swallow(_soul, "")
     surface["skills"] = _swallow(_skills, [])
@@ -283,12 +405,12 @@ def capability_fingerprint(home: str | os.PathLike | None = None) -> str:
         surface["roster"] = []
     # Protocol-text version salt: bumping it refreshes every eternal Bot Chat
     # prompt ONCE so existing bots adopt a new protocol section.
-    surface["protocol_version"] = 2
+    surface["protocol_version"] = 3
     # Peer gateways and the Desktop relay roster are part of the messaging
     # surface too: registering a peer or (dis)connecting a machine must show up.
     surface["peers"] = _peers(root)
     surface["remote_roster"] = sorted(
-        f"{r['connection_id']}:{r['profile']}:{r['title']}" for r in _remote_roster(root)
+        f"{r['connection_id']}:{r['profile']}:{r['title']}" for r in _remote_roster(resolved)
     )
     return _swallow(
         lambda: hashlib.sha256(json.dumps(surface, sort_keys=True).encode("utf-8")).hexdigest()[:12],

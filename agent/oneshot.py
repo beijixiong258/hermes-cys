@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 # Templates are plain callables (not str.format) so diff/code payloads with
 # literal "{" / "}" pass through untouched.
-PromptTemplate = Callable[[Dict[str, Any]], Tuple[str, str]]
+PromptTemplate = Callable[[dict[str, Any]], tuple[str, str]]
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -27,7 +27,7 @@ def _truncate(text: str, limit: int) -> str:
 
 
 _COMMIT_INSTRUCTIONS = (
-    (
+
         '你负责生成 Git 提交说明。根据暂存差异，写一条简洁的 Conventional Commits 消息，说明改了什么以及原因。\n'
         '规则：\n'
         '- 标题格式为 type(scope): summary，使用祈使语气，小写英文，无句末句号，最多 72 '
@@ -36,11 +36,11 @@ _COMMIT_INSTRUCTIONS = (
         '- 只有确实需要解释时才加简短正文，每行约 72 字符；小改动省略。\n'
         '- 描述实际变化，不逐行复述差异。\n'
         '- 只返回提交说明，不加引号、Markdown 围栏或前言。'
-    )
+
 )
 
 
-def _commit_message_template(variables: Dict[str, Any]) -> Tuple[str, str]:
+def _commit_message_template(variables: dict[str, Any]) -> tuple[str, str]:
     diff = _truncate(str(variables.get("diff") or ""), 12000)
     recent = _truncate(str(variables.get("recent_commits") or ""), 1500)
     parts = []
@@ -64,12 +64,12 @@ def _commit_message_template(variables: Dict[str, Any]) -> Tuple[str, str]:
 
 
 # Registry of named templates; add an entry to give a new surface a reusable prompt.
-PROMPT_TEMPLATES: Dict[str, PromptTemplate] = {
+PROMPT_TEMPLATES: dict[str, PromptTemplate] = {
     "commit_message": _commit_message_template,
 }
 
 
-def render_template(name: str, variables: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+def render_template(name: str, variables: Optional[dict[str, Any]] = None) -> tuple[str, str]:
     """Resolve a registered template into (instructions, user_input); KeyError if unknown."""
     template = PROMPT_TEMPLATES.get(name)
     if template is None:
@@ -82,12 +82,12 @@ def run_oneshot(
     instructions: str = "",
     user_input: str = "",
     template: Optional[str] = None,
-    variables: Optional[Dict[str, Any]] = None,
+    variables: Optional[dict[str, Any]] = None,
     task: str = "title_generation",
     max_tokens: int = 1024,
     temperature: Optional[float] = 0.3,
     timeout: float = 60.0,
-    main_runtime: Optional[Dict[str, Any]] = None,
+    main_runtime: Optional[dict[str, Any]] = None,
 ) -> str:
     """Run a single stateless LLM request and return its text (fence-stripped).
 

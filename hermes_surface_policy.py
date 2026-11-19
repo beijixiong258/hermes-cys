@@ -7,7 +7,7 @@ recovery, but these capabilities are not discovered or exposed by this distribut
 DISABLED_BUILTIN_TOOLSETS = frozenset({
     "video", "video_gen", "x_search", "image_gen", "tts",
     "homeassistant", "spotify", "yuanbao", "a2a",
-    "context_engine", "hermes-homeassistant", "hermes-yuanbao",
+    "context_engine", "hermes-homeassistant", "hermes-yuanbao", "hermes-a2a",
 })
 
 DISABLED_BUILTIN_TOOLS = frozenset({
@@ -22,7 +22,7 @@ DISABLED_BUILTIN_TOOLS = frozenset({
 })
 
 DISABLED_BUILTIN_PLUGIN_PATHS = frozenset({
-    "platforms/a2a", "platforms/homeassistant", "a2a", "homeassistant",
+    "platforms/a2a", "platforms/homeassistant", "platforms/yuanbao", "a2a", "homeassistant", "yuanbao",
     "spotify", "video_gen", "image_gen",
 })
 

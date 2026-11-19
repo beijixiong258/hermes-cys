@@ -8,8 +8,8 @@ the gateway submit_pending path, cron_mode, and fail-closed timeouts.
 
 import pytest
 
-import tools.approval as approval
-import tools.approval_prompt as approval_prompt
+from tools import approval
+from tools import approval_prompt
 import tools.approval_context as tools_approval_context
 from tools import approval_context
 from tools.approval import request_tool_approval
@@ -173,6 +173,54 @@ class TestRequestToolApproval:
         assert res["approved"] is False
         assert "no interactive user or gateway" in res["message"].lower()
 
+    def test_api_server_exec_ask_uses_approval_bridge(self, monkeypatch):
+        """Plugin escalation reaches the /v1/runs approval bridge when ask mode is active."""
+        monkeypatch.setattr(approval, "_is_interactive_cli", lambda: False)
+        monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)
+        monkeypatch.setattr(tools_approval_context, "_is_gateway_approval_context", lambda: False)
+        monkeypatch.setattr(approval, "_is_cron_approval_context", lambda: False)
+        monkeypatch.setattr(tools_approval_context, "_is_cron_approval_context", lambda: False)
+        monkeypatch.setattr(approval, "_is_single_query_approval_context", lambda: False)
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+        monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+        monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
+
+        notified = []
+
+        def approve(data):
+            notified.append(data)
+            assert approval.resolve_gateway_approval(
+                "test-session", "once", request_id=data["request_id"]
+            ) == 1
+
+        approval.register_gateway_notify("test-session", approve)
+        try:
+            res = request_tool_approval("home_lock", "unlock the front door", rule_key="unlock")
+        finally:
+            approval.unregister_gateway_notify("test-session")
+
+        assert res["approved"] is True
+        assert len(notified) == 1
+        assert notified[0]["pattern_key"] == "plugin_rule:unlock"
+
+    def test_api_server_without_exec_ask_remains_fail_closed(self, monkeypatch):
+        """An api_server call without an active approval bridge must not run ungated."""
+        monkeypatch.setattr(approval, "_is_interactive_cli", lambda: False)
+        monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)
+        monkeypatch.setattr(tools_approval_context, "_is_gateway_approval_context", lambda: False)
+        monkeypatch.setattr(approval, "_is_cron_approval_context", lambda: False)
+        monkeypatch.setattr(tools_approval_context, "_is_cron_approval_context", lambda: False)
+        monkeypatch.setattr(approval, "_is_single_query_approval_context", lambda: False)
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+        monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "deny")
+        monkeypatch.delenv("HERMES_EXEC_ASK", raising=False)
+        monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
+
+        res = request_tool_approval("home_lock", "unlock the front door", rule_key="unlock")
+
+        assert res["approved"] is False
+        assert "unattended platform" in res["message"].lower()
+
     def test_yolo_session_bypasses_gate(self, monkeypatch):
         """A --yolo session skips the plugin approval gate (parity with the
         dangerous-command path, via the shared _run_approval_gate)."""
@@ -189,6 +237,25 @@ class TestRequestToolApproval:
         assert res['approved'] is True
         assert res['message'] is None
         assert res['source'] == 'yolo'
+
+    def test_approvals_mode_off_bypasses_gate(self, monkeypatch):
+        """``approvals.mode: off`` (the Desktop "Approvals: off" toggle) must bypass the shared gate
+        exactly like the shell guards do — otherwise computer_use / plugin-rule / SSH-config-write
+        approvals keep prompting a user who turned approvals off."""
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
+        monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
+        monkeypatch.setattr(
+            approval, "prompt_dangerous_approval",
+            lambda *a, **k: pytest.fail("approvals.mode=off must not prompt"),
+        )
+        monkeypatch.setattr(
+            approval_prompt, "prompt_dangerous_approval",
+            lambda *a, **k: pytest.fail("approvals.mode=off must not prompt"),
+        )
+        res = request_tool_approval("computer_use", "click", rule_key="cua")
+        assert res['approved'] is True
+        assert res['message'] is None
+        assert res['source'] == 'mode_off'
 
 
     def test_strict_gate_requires_human_despite_yolo_and_old_allowlist(self, monkeypatch):
@@ -225,3 +292,39 @@ class TestRequestToolApproval:
         assert not approval.verify_tool_approval(result['grant_id'], **{**fields, 'rule_key': 'changed-revision'})
         assert approval.verify_tool_approval(result['grant_id'], **fields, consume=True)
         assert not approval.verify_tool_approval(result['grant_id'], **fields, consume=True)
+
+    def test_strict_human_gate_does_not_accept_approvals_mode_off(self, monkeypatch):
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
+        monkeypatch.setattr(approval, "_presence", lambda callback: (None, False, False, False))
+        tokens = approval_context.set_current_observability_context(session_id="strict-session", tool_call_id="strict-call")
+        try:
+            result = request_tool_approval("terminal", "human decision required", rule_key="strict-off", require_human=True)
+        finally:
+            approval_context.reset_current_observability_context(tokens)
+        assert result["approved"] is False and result["source"] == "no_human"
+        assert not approval.verify_tool_approval(result["grant_id"], session_id="strict-session", tool_call_id="strict-call",
+                                                  rule_key="strict-off")
+
+    def test_strict_human_cache_and_receipt_are_profile_local(self, monkeypatch):
+        import hermes_constants
+        profile = ["profile-a"]
+        monkeypatch.setattr(hermes_constants, "hermes_home_key", lambda: profile[0])
+        monkeypatch.setattr(approval, "_presence", lambda callback: (None, True, False, False))
+        monkeypatch.setattr(approval, "prompt_dangerous_approval", lambda *a, **kw: "session")
+        monkeypatch.setattr(approval, "approve_session", lambda *a: None)
+        tokens = approval_context.set_current_observability_context(session_id="same-session", tool_call_id="same-call")
+        try:
+            first = request_tool_approval("terminal", "scoped action", rule_key="same-rule", require_human=True)
+            monkeypatch.setattr(approval, "is_approved", lambda *a: True)
+            monkeypatch.setattr(approval, "_presence", lambda callback: (None, False, False, False))
+            cached = request_tool_approval("terminal", "scoped action", rule_key="same-rule", require_human=True)
+            assert cached["source"] == "human_cache" and cached["approved"] is True
+            assert approval.verify_tool_approval(first["grant_id"], session_id="same-session", tool_call_id="same-call",
+                                                  rule_key="same-rule")
+            profile[0] = "profile-b"
+            other = request_tool_approval("terminal", "scoped action", rule_key="same-rule", require_human=True)
+            assert other["approved"] is False and other["source"] == "no_human"
+            assert not approval.verify_tool_approval(first["grant_id"], session_id="same-session", tool_call_id="same-call",
+                                                      rule_key="same-rule")
+        finally:
+            approval_context.reset_current_observability_context(tokens)

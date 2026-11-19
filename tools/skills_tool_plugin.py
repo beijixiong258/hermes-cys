@@ -42,7 +42,7 @@ def _truncate_description(description: str) -> str:
     return description[: MAX_DESCRIPTION_LENGTH - 3] + "..."
 
 
-def _safe_frontmatter(path: Path | None = None, *, content: str | None = None) -> Dict[str, Any]:
+def _safe_frontmatter(path: Path | None = None, *, content: str | None = None) -> dict[str, Any]:
     """Frontmatter of *path* (or of *content*), ``{}`` on any read/parse failure.
     Parses via ``tools.skills_tool._parse_frontmatter`` so test patches are honored."""
     from tools import skills_tool as _st
@@ -51,14 +51,14 @@ def _safe_frontmatter(path: Path | None = None, *, content: str | None = None) -
     return {}
 
 
-def _available_skill_files(skill_dir: Path) -> Dict[str, List[str]]:
+def _available_skill_files(skill_dir: Path) -> dict[str, list[str]]:
     """Non-SKILL.md files grouped by support dir (+ "other" for known source extensions
     elsewhere); empty groups dropped."""
-    groups: Dict[str, List[str]] = {}
+    groups: dict[str, list[str]] = {}
     for f in skill_dir.rglob("*"):
         if not f.is_file() or f.name == "SKILL.md":
             continue
-        rel = str(f.relative_to(skill_dir))
+        rel = f.relative_to(skill_dir).as_posix()
         top = rel.split("/", 1)[0] if "/" in rel else None
         if top in _SUPPORT_DIRS or f.suffix in _SKILL_FILE_EXTS:
             groups.setdefault(top if top in _SUPPORT_DIRS else "other", []).append(rel)
@@ -67,13 +67,15 @@ def _available_skill_files(skill_dir: Path) -> Dict[str, List[str]]:
 
 def _serve_skill_file(
     skill_root: Path, file_path: str, label: str, *, hint: str | None = None,
-    list_available: bool = False, read_error_prefix: bool = False, mark_read: bool = False) -> str:
+    list_available: bool = False, read_error_prefix: bool = False, mark_read: bool = False,
+    inspect_only: bool = False) -> str:
     """Serve one linked file from a skill directory as a skill_view JSON result. ``hint``
     decorates traversal/containment errors; ``list_available`` adds the available-files listing
     on not-found (local); ``read_error_prefix`` wraps non-decode read errors (plugin) instead
     of propagating to the caller's handler."""
     from tools.path_security import has_traversal_component, validate_within_dir
     extra = {"hint": hint} if hint else {}
+    inspection = {"inspect_only": True, "readiness_checked": False} if inspect_only else {}
     if has_traversal_component(file_path):
         return _fail("Path traversal ('..') is not allowed.", **extra)
     target = skill_root / file_path
@@ -90,16 +92,16 @@ def _serve_skill_file(
     except UnicodeDecodeError:
         return _json({
             "success": True, "name": label, "file": file_path, "is_binary": True,
-            "content": f"[Binary file: {target.name}, size: {target.stat().st_size} bytes]"})
+            "content": f"[Binary file: {target.name}, size: {target.stat().st_size} bytes]", **inspection})
     except Exception as exc:
         if not read_error_prefix:
             raise
         return _fail(f"Failed to read '{file_path}': {exc}")
-    if mark_read:
+    if mark_read and not inspect_only:
         _mark_background_review_read(target)
-    return _json({  # _source_path: internal, feeds the repeat-view dedup fingerprint
+    return _json({
         "success": True, "name": label, "file": file_path, "content": content,
-        "file_type": target.suffix, "_source_path": str(target)})
+        "file_type": target.suffix, **inspection})
 
 
 def _mark_background_review_read(path: Path) -> None:
@@ -125,6 +127,7 @@ def _serve_plugin_skill(
     preprocess: bool = True, session_id: str | None = None, inspect_only: bool = False) -> str:
     """Read a plugin-provided skill, apply guards, return JSON."""
     from hermes_cli.plugins import _get_disabled_plugins, get_plugin_manager
+    from hermes_cli.plugins_content import plugin_skill_owners
     from tools import skills_tool as _st
     if inspect_only:
         from hermes_cli.config import cfg_get, load_config_readonly
@@ -132,9 +135,9 @@ def _serve_plugin_skill(
         disabled_plugins = set(disabled) if isinstance(disabled, list) else set()
     else:
         disabled_plugins = _get_disabled_plugins()
-    if namespace in disabled_plugins:
-        return _fail(f"Plugin '{namespace}' is disabled. Re-enable with: hermes plugins enable {namespace}")
     qualified_name = f"{namespace}:{bare}"
+    if disabled := sorted(plugin_skill_owners(get_plugin_manager(), qualified_name) & disabled_plugins):
+        return _fail(f"Plugin '{disabled[0]}' is disabled. Re-enable with: hermes plugins enable {disabled[0]}")
     try:
         content = _read_skill_text(skill_md)
     except Exception as e:
@@ -146,7 +149,8 @@ def _serve_plugin_skill(
         return _fail(f"Skill '{qualified_name}' is not supported on this platform.",
                      readiness_status=SkillReadinessStatus.UNSUPPORTED.value)
     if file_path:
-        return _serve_skill_file(skill_md.parent, file_path, qualified_name, read_error_prefix=True)
+        return _serve_skill_file(skill_md.parent, file_path, qualified_name,
+                                 read_error_prefix=True, inspect_only=inspect_only)
     if any(p in content.lower() for p in _INJECTION_PATTERNS):
         logger.warning(
             "Plugin skill '%s:%s' contains patterns that may indicate prompt injection", namespace, bare)
@@ -163,13 +167,14 @@ def _serve_plugin_skill(
         "success": True, "name": qualified_name, "content": banner + rendered_content,
         "description": _truncate_description(str(parsed_frontmatter.get("description", ""))),
         "linked_files": _plugin_skill_linked_files(skill_md.parent),
+        "skill_dir": str(skill_md.parent),
         **({"inspect_only": True, "readiness_checked": False} if inspect_only else
            {"readiness_status": SkillReadinessStatus.AVAILABLE.value})})
 
 
-def _plugin_skill_linked_files(skill_root: Path) -> Dict[str, List[str]] | None:
+def _plugin_skill_linked_files(skill_root: Path) -> dict[str, list[str]] | None:
     from tools.path_security import validate_within_dir
-    linked: Dict[str, List[str]] = {}
+    linked: dict[str, list[str]] = {}
     for category in _SUPPORT_DIRS:
         files = [
             str(path.relative_to(skill_root)) for path in sorted((skill_root / category).rglob("*"))

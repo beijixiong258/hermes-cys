@@ -66,8 +66,8 @@ _EDIT_FORMAT_GUIDANCE: dict[str, tuple[tuple[str, ...], str]] = {'patch': (('gpt
 
 # Operating brief. Tool names referenced here are in the coding toolset and _HERMES_CORE_TOOLS.
 CODING_AGENT_GUIDANCE = (
-    (
-        (
+
+
             '在用户代码库中完成编程任务：\n'
             '- 修改前读取相关源码，追踪定义与调用，检查依赖清单和相邻实现。\n'
             '- 用 patch 或 write_file 实际编辑；遵循项目规则与风格，只改任务相关内容并补齐导入和依赖。\n'
@@ -76,8 +76,8 @@ CODING_AGENT_GUIDANCE = (
             '- 修复根因并检查直接相关调用路径；复用终端工作目录、环境变量和虚拟环境。\n'
             '- 用 todo_list 跟踪多步任务。引用代码使用 path:line，不粘贴整份文件。\n'
             'Workspace 是会话开始时的快照，依赖其中 Git 状态前重新查询。'
-        )
-    )
+
+
 )
 _TODO_SENTENCE = (
     '- 用 todo_list 跟踪多步任务。引用代码使用 path:line，不粘贴整份文件。'
@@ -226,17 +226,26 @@ def _detect_profile(mode: str, platform: str, cwd: Path) -> ContextProfile:
 
 
 def _enabled_mcp_servers(config: Optional[dict[str, Any]]) -> list[str]:
-    """Names of MCP servers the user has enabled — kept in the coding posture."""
+    """Names of MCP servers the user has enabled — kept in the coding posture. The profile default's
+    resolver, so plugin-provided servers stay too; *config* None reads the user's config."""
     try:
         from hermes_cli.config import read_raw_config
-        from hermes_cli.tools_config import _parse_enabled_flag
-        servers = read_raw_config().get("mcp_servers") or {}
-        return [
-            str(name) for name, cfg in servers.items()
-            if isinstance(cfg, dict) and _parse_enabled_flag(cfg.get("enabled", True), default=True)
-        ]
+        from hermes_cli.tools_config import enabled_mcp_server_names
+        return sorted(enabled_mcp_server_names(read_raw_config() if config is None else config))
     except Exception:
+        logger.debug("Could not list enabled MCP servers for the coding posture", exc_info=True)
         return []
+
+
+def _posture_toolsets(config: Optional[dict[str, Any]]) -> list[str]:
+    """The coding posture's toolset list; callers own the ``focus`` check."""
+    return [CODING_TOOLSET, *_enabled_mcp_servers(config)]
+
+
+def focus_toolsets(config: Optional[dict[str, Any]]) -> Optional[list[str]]:
+    """The coding posture's toolsets when ``agent.coding_context`` is ``focus``, else None, for a
+    session whose workspace decision is already made (no cwd probe)."""
+    return _posture_toolsets(config) if _coding_mode(config) == "focus" else None
 
 
 # ── RuntimeMode (the seam) ──────────────────────────────────────────────────
@@ -266,10 +275,11 @@ class RuntimeMode:
 
     def toolset_selection(self, config: Optional[dict[str, Any]] = None) -> Optional[list[str]]:
         """Toolset list (only under ``focus``), or ``None`` to keep the platform default. Callers
-        apply it only when the user hasn't pinned a selection (``--toolsets``, ``HERMES_TUI_TOOLSETS``)."""
+        apply it only when the user hasn't pinned a selection (``--toolsets``, ``HERMES_TUI_TOOLSETS``).
+        *config* None lists MCP servers from the user's config."""
         if self.config_mode != "focus" or self.profile.toolset is None:
             return None
-        return [self.profile.toolset, *_enabled_mcp_servers(config)]
+        return _posture_toolsets(config)  # the focus decision is this mode's own config_mode
 
     def system_prompt_parts(self, valid_tool_names=None, workspace_block: Optional[str] = None) -> tuple[list[str], list[str], list[str]]:
         """Return (prefix, workspace, trailing) posture blocks in the historical flat order —
@@ -340,8 +350,16 @@ def is_coding_context(*, platform: Optional[str] = None, cwd: Optional[str | Pat
     return resolve_runtime_mode(platform=platform, cwd=cwd, config=config).is_coding
 
 
+def in_focus_workspace(*, platform: Optional[str] = None, cwd: Optional[str | Path] = None, config: Optional[dict[str, Any]] = None) -> bool:
+    """Whether *cwd* selects the coding posture's toolsets (``focus`` and a code workspace), without
+    building them; ``focus_toolsets`` builds them once the decision is made."""
+    return _coding_mode(config) == "focus" and is_coding_context(platform=platform, cwd=cwd, config=config)
+
+
 def coding_selection(*, platform: Optional[str] = None, cwd: Optional[str | Path] = None, config: Optional[dict[str, Any]] = None) -> Optional[list[str]]:
     """Toolset selection for the coding posture (``None`` unless ``focus`` and active)."""
+    if _coding_mode(config) != "focus":  # only focus swaps toolsets: skip the workspace probe
+        return None
     return resolve_runtime_mode(platform=platform, cwd=cwd, config=config).toolset_selection(config)
 
 
@@ -397,7 +415,7 @@ def _read_small(path: Path) -> str:
     try:
         if not path.is_file() or path.stat().st_size > _MAX_FACT_FILE_BYTES:
             return ""
-        return path.read_text(encoding="utf-8", errors="replace")
+        return path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return ""
 
@@ -463,6 +481,9 @@ def project_facts_for(cwd: Optional[str | Path] = None) -> Optional[dict[str, An
     }
 
 
+WORKSPACE_BLOCK_HEADER = "工作区（会话开始时的快照，使用前通过 git 重新核实）："
+
+
 def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     """Workspace snapshot for the system prompt (empty outside a workspace): git state when
     in a repo, plus project facts — so marker-only (non-git) projects still get one."""
@@ -470,11 +491,17 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     if root is None:
         return ""
     lines = [
-        '工作区（会话开始时的快照，使用前通过 git 重新核实）：',
-        f'''- 根目录：{root}''',
+        WORKSPACE_BLOCK_HEADER,
+        f"- 根目录：{root}",
     ]
     if git_root is not None:
-        branch, counts = _parse_status(_git(root, "status", "--porcelain=2", "--branch"))
+        # ``status`` hashes re-timestamped files through the repo-named clean filter; skip it when
+        # the filter overrides cannot be discovered rather than run it half-hardened.
+        from hermes_cli._subprocess_compat import noninteractive_repo_git_env
+        status_env = noninteractive_repo_git_env(root)
+        status = "" if status_env is None else bounded_git_probe(
+            ["git", "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=status_env)
+        branch, counts = _parse_status(status)
         head = branch.get("head", "")
         if head == "(detached)":
             lines.append('- 分支：分离的 HEAD')
@@ -486,7 +513,8 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
 
         # Linked worktree: say so (branches/stashes are shared state) but do NOT expose
         # the primary tree path — a second absolute path makes the model run commands
-        # in the wrong directory.
+        # in the wrong directory. Derived from the session's own cwd, so every surface
+        # opened in a worktree (``hermes -w``, Ink, Desktop, ACP) gets the same guidance.
         git_dir, common_dir = _git(root, "rev-parse", "--git-dir"), _git(root, "rev-parse", "--git-common-dir")
         if git_dir and common_dir and Path(git_dir).resolve() != Path(common_dir).resolve():
             lines.append('- 工作树：关联 worktree，与主工作树共享 Git 状态')
@@ -507,34 +535,3 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     if f.context_files:
         lines.append(f'''- 上下文文件：{', '.join(f.context_files)}''')
     return "\n".join(lines)
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-
-def coding_system_blocks(
-    *,
-    platform: Optional[str] = None,
-    cwd: Optional[str | Path] = None,
-    config: Optional[dict[str, Any]] = None,
-    model: Optional[str] = None,
-) -> list[str]:
-    """Stable system-prompt blocks for the current posture (empty when general).
-
-    ``model`` steers the brief's edit-format nudge toward the model's family.
-    """
-    return resolve_runtime_mode(
-        platform=platform, cwd=cwd, config=config, model=model
-    ).system_blocks()
-
-_PROFILES: dict[str, ContextProfile] = {
-    GENERAL_PROFILE.name: GENERAL_PROFILE,
-    CODING_PROFILE.name: CODING_PROFILE,
-}
-
-def get_profile(name: str) -> ContextProfile:
-    """Return a registered profile, falling back to ``general``."""
-    return _PROFILES.get(name, GENERAL_PROFILE)
-# ---- END PLUGIN-COMPAT ----

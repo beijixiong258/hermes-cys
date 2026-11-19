@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import pytest
 
 BLOCKED = {
-    "video", "video_gen", "x_search", "homeassistant", "spotify", "yuanbao",
-    "a2a", "context_engine", "hermes-homeassistant", "hermes-yuanbao",
+    "video", "video_gen", "x_search", "image_gen", "tts", "homeassistant", "spotify", "yuanbao",
+    "a2a", "context_engine", "hermes-homeassistant", "hermes-yuanbao", "hermes-a2a",
 }
 CORE = {
-    "web_search", "web_extract", "vision_analyze", "text_to_speech",
+    "web_search", "web_extract", "vision_analyze",
 }
 
 
@@ -25,7 +25,8 @@ def test_real_discovery_schemas_and_dispatch_keep_the_boundary():
     imported = discover_builtin_tools()
     assert not set(imported) & {
         "tools.video_generation_tool", "tools.homeassistant_tool",
-        "tools.x_search_tool", "tools.yuanbao_tools",
+        "tools.x_search_tool", "tools.yuanbao_tools", "tools.xai_video_tools",
+        "tools.image_generation_tool", "tools.tts_tool",
     }
     registered = registry.get_tool_to_toolset_map()
     assert registered  # No vacuous success from an empty registry.
@@ -42,7 +43,7 @@ def test_real_discovery_schemas_and_dispatch_keep_the_boundary():
     names = {row["function"]["name"] for row in schemas}
     assert "read_file" in names and "terminal" in names
     for name in ("video_analyze", "video_generate", "x_search", "ha_list_entities",
-                 "spotify_search", "yb_send_dm", "a2a_call"):
+                 "spotify_search", "yb_send_dm", "a2a_call", "image_generate", "text_to_speech"):
         assert name not in registered and name not in names
         assert "Unknown tool" in json.loads(registry.dispatch(name, {}))["error"]
 
@@ -79,7 +80,7 @@ def test_credentials_and_old_config_cannot_restore_removed_toolsets(monkeypatch,
         assert not BLOCKED & _get_platform_tools(config, platform)
 
 
-def test_plugin_catalog_matches_loader_and_keeps_image_providers():
+def test_plugin_catalog_matches_loader_without_reactivating_removed_provider_families():
     from hermes_cli.plugins_discovery import collect_directory_manifests
     from hermes_cli.plugins_cmd import _discover_all_plugins
     manifests = collect_directory_manifests()
@@ -87,10 +88,9 @@ def test_plugin_catalog_matches_loader_and_keeps_image_providers():
     ui_keys = {entry[5] for entry in _discover_all_plugins() if entry[3] == "bundled"}
     for keys in (runtime_keys, ui_keys):
         assert keys
-        assert not {"platforms/a2a", "platforms/homeassistant", "spotify"} & keys
-        assert not any(k.startswith("video_gen/") for k in keys)
-        assert "image_gen/fal" in keys  # Do not disable FAL image generation with video.
-        assert "image_gen/xai" in keys
+        assert not {"platforms/a2a", "platforms/homeassistant", "platforms/yuanbao", "spotify"} & keys
+        assert not any(k.startswith(("video_gen/", "image_gen/")) for k in keys)
+        assert "web/firecrawl" in keys
 
 
 def test_config_and_dashboard_catalogs_exclude_removed_capabilities():
@@ -99,7 +99,7 @@ def test_config_and_dashboard_catalogs_exclude_removed_capabilities():
     from hermes_cli.gateway import _all_platforms
     from hermes_cli.platforms import get_all_platforms
     effective = {row[0] for row in _get_effective_configurable_toolsets()}
-    assert {"vision", "image_gen", "tts", "memory", "terminal", "web"} <= effective
+    assert {"vision", "memory", "terminal", "web"} <= effective
     assert not (BLOCKED | {"stt"}) & effective
     assert not (BLOCKED | {"stt"}) & TOOL_CATEGORIES.keys()
     catalogs = (
@@ -113,18 +113,20 @@ def test_config_and_dashboard_catalogs_exclude_removed_capabilities():
 
 
 def test_gateway_rejects_removed_platforms_before_adapter_instantiation():
-    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.config import GatewayConfig, PlatformConfig
     from gateway.run_adapters import GatewayAdapterLifecycleMixin
     from gateway.platform_registry import PlatformRegistry, PlatformEntry
     reg = PlatformRegistry()
     for name in ("yuanbao", "homeassistant", "a2a"):
         reg.register(PlatformEntry(name=name, label=name, adapter_factory=lambda c: None, check_fn=lambda: True))
+        reg.register_deferred(name, lambda: pytest.fail("removed adapter must never be imported"))
         assert not reg.is_registered(name)
+        assert reg.get(name) is None
         assert GatewayAdapterLifecycleMixin._instantiate_adapter(
             object(), SimpleNamespace(value=name), SimpleNamespace(extra={})
         ) is None
     config = GatewayConfig()
-    for platform in (Platform.YUANBAO, Platform.HOMEASSISTANT):
+    for platform in (SimpleNamespace(value=name) for name in ("yuanbao", "homeassistant", "a2a")):
         assert not config._is_platform_connected(platform, PlatformConfig(enabled=True, token="test-only"))
     reg.register(PlatformEntry(name="custom_allowed_platform", label="Allowed", adapter_factory=lambda c: None, check_fn=lambda: True))
     assert reg.is_registered("custom_allowed_platform")
@@ -157,3 +159,35 @@ def test_context_plugin_loader_is_disabled_without_removing_builtin_compressor(m
     assert context_engine.load_context_engine("removed-engine") is None
     assert ContextCompressor is not None
     assert DEFAULT_CONFIG["context"]["engine"] == "compressor"
+
+
+def test_portable_skill_only_plugins_keep_native_discovery_and_listing(tmp_path, monkeypatch):
+    """The custom deny-list must not undo upstream portable plugin.json support."""
+    from hermes_cli import plugins, plugins_cmd
+    from hermes_cli.agent_plugins import PLUGIN_SCHEMA_V1
+    from hermes_cli.plugins_discovery import collect_directory_manifests
+
+    bundled = tmp_path / "bundled"
+    plugin = bundled / "portable-surface"
+    skill = plugin / "skills" / "guide"
+    skill.mkdir(parents=True)
+    (plugin / "plugin.json").write_text(json.dumps({
+        "$schema": PLUGIN_SCHEMA_V1, "name": "portable-surface", "version": "1.0.0",
+        "description": "Portable skill-only surface fixture",
+    }), encoding="utf-8")
+    (skill / "SKILL.md").write_text(
+        "---\nname: guide\ndescription: A portable guide.\n---\nUse this guide.\n", encoding="utf-8")
+    monkeypatch.setattr(plugins, "get_bundled_plugins_dir", lambda: bundled)
+    monkeypatch.setattr(plugins_cmd, "_plugins_dir", lambda: tmp_path / "no-user-plugins")
+
+    manifests = [m for m in collect_directory_manifests() if m.source == "bundled"]
+    assert len(manifests) == 1
+    assert manifests[0].name == "portable-surface"
+    assert manifests[0].portable is True
+    entries = [row for row in plugins_cmd._discover_all_plugins() if row[3] == "bundled"]
+    assert [(row[0], row[5]) for row in entries] == [("portable-surface", "portable-surface")]
+
+
+def test_context_engine_provider_picker_is_not_exposed():
+    from hermes_cli.plugins_cmd import _provider_categories
+    assert [row[0] for row in _provider_categories()] == ["Memory Provider"]

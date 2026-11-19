@@ -169,3 +169,78 @@ def test_inspection_metadata_is_content_blind_and_rejects_link_escape(tmp_path, 
     with pytest.raises(ValueError, match="traversal"):
         skills_tool.resolve_skill_inspection_targets(name, "../outside.md")
     assert not forbidden_reads
+
+
+def test_inspection_skips_updated_pm_dependency_and_review_paths(tmp_path, monkeypatch):
+    import sys
+    from types import ModuleType
+    from tools import skills_tool, skills_tool_plugin
+
+    skill, text = _skill(tmp_path / "skills")
+    text = text.replace("description: Laboratory procedure.\n",
+                        "description: Laboratory procedure.\ndeps: [example-pm-dependency]\n")
+    (skill / "SKILL.md").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(skills_tool, "skill_search_dirs", lambda: ([(1, skill.parent)], skill.parent))
+    monkeypatch.setattr(skills_tool, "_is_skill_disabled", lambda *a, **kw: False)
+    forbidden = Mock(side_effect=AssertionError("Inspection activated a runtime path"))
+    monkeypatch.setattr(skills_tool, "_skill_readiness", forbidden)
+    monkeypatch.setattr(skills_tool, "_mark_background_review_read", forbidden)
+    monkeypatch.setattr(skills_tool_plugin, "_mark_background_review_read", forbidden)
+    pm_stub = ModuleType("pm")
+    pm_stub.ensure = forbidden
+    monkeypatch.setitem(sys.modules, "pm", pm_stub)
+
+    main = json.loads(skills_tool.skill_view("lab-guide", inspect_only=True))
+    linked = json.loads(skills_tool.skill_view(
+        "lab-guide", file_path="references/guide.md", inspect_only=True))
+
+    assert main["success"] is linked["success"] is True
+    assert main["inspect_only"] is linked["inspect_only"] is True
+    assert main["readiness_checked"] is linked["readiness_checked"] is False
+    forbidden.assert_not_called()
+
+
+def test_metadata_inspection_does_not_hash_same_tier_candidates(tmp_path, monkeypatch):
+    from pathlib import Path
+    from tools import skills_tool
+
+    roots = [tmp_path / "a", tmp_path / "b"]
+    for root in roots:
+        package = root / "duplicate"
+        package.mkdir(parents=True)
+        (package / "SKILL.md").write_text("unreviewed content\n", encoding="utf-8")
+    monkeypatch.setattr(skills_tool, "skill_search_dirs", lambda: (
+        [(0, root) for root in roots], tmp_path / "home"))
+    forbidden = Mock(side_effect=AssertionError("Resolver read unreviewed content"))
+    monkeypatch.setattr(Path, "read_text", forbidden)
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+
+    with pytest.raises(ValueError, match="Ambiguous"):
+        skills_tool.resolve_skill_inspection_targets("duplicate")
+    forbidden.assert_not_called()
+
+
+def test_inspection_target_and_read_share_content_blind_directory_lookup(tmp_path, monkeypatch):
+    from tools import skills_tool
+
+    root = tmp_path / "skills"
+    direct = root / "safe-target"
+    alias = root / "other-directory"
+    direct.mkdir(parents=True)
+    alias.mkdir()
+    direct_text = "---\nname: safe-target\n---\nDirectory-owned document.\n"
+    (direct / "SKILL.md").write_text(direct_text, encoding="utf-8")
+    (alias / "SKILL.md").write_text(
+        "---\nname: safe-target\n---\nFrontmatter-only alias.\n", encoding="utf-8")
+    monkeypatch.setattr(skills_tool, "skill_search_dirs", lambda: ([(1, root)], root))
+    monkeypatch.setattr(skills_tool, "_is_skill_disabled", lambda *a, **kw: False)
+
+    targets = skills_tool.resolve_skill_inspection_targets("safe-target")
+    inspected = json.loads(skills_tool.skill_view("safe-target", inspect_only=True))
+    normal = json.loads(skills_tool.skill_view("safe-target"))
+
+    assert targets["main_path"] == str((direct / "SKILL.md").resolve())
+    assert inspected["success"] is True
+    assert inspected["content"] == direct_text
+    assert normal["success"] is False
+    assert "Ambiguous" in normal["error"]
