@@ -2,8 +2,6 @@
 
 from typing import Dict, List, Any, Set, Optional, Tuple
 
-from hermes_surface_policy import DISABLED_BUILTIN_TOOLSETS, DISABLED_BUILTIN_TOOLS
-
 
 # Shared tool list for CLI and all messaging platform toolsets (edit once, all
 # platforms follow). Desktop GUI affordances are deliberately NOT here: they live
@@ -43,12 +41,6 @@ _FEISHU_TOOLS = [
     "feishu_doc_read", "feishu_drive_list_comments", "feishu_drive_list_comment_replies",
     "feishu_drive_reply_comment", "feishu_drive_add_comment",
 ]
-_YUANBAO_TOOLS = ["yb_query_group_info", "yb_query_group_members", "yb_send_dm", "yb_search_sticker", "yb_send_sticker"]
-
-
-# The customized distribution keeps official implementations in-tree but does not expose
-# these optional capability families.
-_HERMES_CORE_TOOLS = [t for t in _HERMES_CORE_TOOLS if t not in DISABLED_BUILTIN_TOOLS]
 
 
 def _ts(description, tools=(), includes=(), **extra):
@@ -79,24 +71,9 @@ TOOLSETS = {
     # Basic toolsets - individual tool categories
     "web": _ts("Web research and content extraction tools", ["web_search", "web_extract"]),
     "search": _ts("Web search only (no content extraction/scraping)", ["web_search"]),
-    "x_search": _ts(
-        "Search X (Twitter) posts and threads via xAI's built-in x_search Responses "
-        "tool. Read-only public X discovery; use the xurl skill for authenticated X "
-        "API reads and account actions. Available when xAI credentials are configured "
-        "(SuperGrok OAuth or XAI_API_KEY). Off by default; enable in `hermes tools` → "
-        "X (Twitter) Search.",
-        ["x_search"],
-    ),
     "vision": _ts("Image analysis and vision tools", ["vision_analyze"]),
     "video": _ts("Video analysis and understanding tools (opt-in, not in default toolset)", ["video_analyze"]),
     "image_gen": _ts("Creative generation tools (images)", ["image_generate"]),
-    "video_gen": _ts(
-        "Video generation tools. Single ``video_generate`` tool covers text-to-video "
-        "(prompt only) and image-to-video (prompt + image_url), plus "
-        "reference-to-video. Provider-specific edit/extend workflows may appear as "
-        "separate tools. Configure via ``hermes tools`` → Video Generation.",
-        ["video_generate", "xai_video_edit", "xai_video_extend"],
-    ),
     "computer_use": _ts(
         "Background desktop control via cua-driver (macOS/Windows/Linux) — "
         "screenshots, mouse, keyboard, scroll, drag. Does NOT steal the user's cursor "
@@ -170,7 +147,6 @@ TOOLSETS = {
     ),
     "discord": _ts("Discord read and participate tools (fetch messages, search members, create threads)", ["discord"]),
     "discord_admin": _ts("Discord server management (list channels/roles, pin messages, assign roles)", ["discord_admin"]),
-    "yuanbao": _ts("Yuanbao platform tools - group info, member queries, DM, stickers", _YUANBAO_TOOLS),
     "feishu_doc": _ts("Read Feishu/Lark document content", ["feishu_doc_read"]),
     "feishu_drive": _ts("Feishu/Lark document comment operations (list, reply, add)", _FEISHU_TOOLS[1:]),
 
@@ -226,12 +202,6 @@ TOOLSETS = {
     "hermes-qqbot": _bundle("QQBot toolset - QQ messaging via Official Bot API v2 (full access)"),
     "hermes-wecom": _bundle("WeCom bot toolset - enterprise WeChat messaging (full access)"),
     "hermes-wecom-callback": _bundle("WeCom callback toolset - enterprise self-built app messaging (full access)"),
-    "hermes-yuanbao": {
-        "description": "Yuanbao Bot 元宝消息平台工具集 - 群信息、成员查询、私聊、贴纸表情",
-        "tools": _HERMES_CORE_TOOLS + _YUANBAO_TOOLS,
-        "module": "tools.yuanbao_tools",
-        "includes": [],
-    },
     "hermes-sms": _bundle("SMS bot toolset - interact with Hermes via SMS (Twilio)"),
     "hermes-webhook": _ts("Webhook toolset - receive and process external webhook events", _HERMES_WEBHOOK_SAFE_TOOLS),
     "hermes-gateway": _ts(
@@ -242,16 +212,9 @@ TOOLSETS = {
             "hermes-signal", "hermes-bluebubbles", "hermes-email",
             "hermes-sms", "hermes-mattermost", "hermes-matrix", "hermes-dingtalk",
             "hermes-feishu", "hermes-wecom", "hermes-wecom-callback", "hermes-weixin",
-            "hermes-qqbot", "hermes-webhook", "hermes-yuanbao",
+            "hermes-qqbot", "hermes-webhook",
         ],
     ),
-}
-# Remove disabled capability families from static and composite toolsets while preserving
-# the official toolset definitions and their newer structure.
-TOOLSETS = {
-    key: {**value, "tools": [tool for tool in value.get("tools", []) if tool not in DISABLED_BUILTIN_TOOLS],
-          "includes": [name for name in value.get("includes", []) if name not in DISABLED_BUILTIN_TOOLSETS]}
-    for key, value in TOOLSETS.items() if key not in DISABLED_BUILTIN_TOOLSETS
 }
 
 # Toolset -> the session platforms it exists for, from the specs that carry ``platforms``.
@@ -298,8 +261,6 @@ def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[st
     ``_get_platform_tools`` uses False so that a tool registered into a toolset but absent from a platform's
     static composite does not drop the whole toolset from inference. See issue #49622.
     """
-    if name in DISABLED_BUILTIN_TOOLSETS:
-        return None
     toolset = TOOLSETS.get(name)
     if not include_registry:
         return {**toolset, "tools": list(toolset.get("tools", [])), "includes": list(toolset.get("includes", []))} if toolset else None
@@ -385,8 +346,6 @@ def resolve_toolset(name: str, visited: set[str] | None = None, *, include_regis
     registered into a toolset. Platform reverse-mapping uses False so a registry-added tool cannot drop the
     whole toolset from inference (see #49622 and ``_get_platform_tools``).
     """
-    if name in DISABLED_BUILTIN_TOOLSETS:
-        return []
     external_call = visited is None
     if external_call:
         memo_key = (name, include_registry, *_registry_generation(), _registry_call("current_scope_key", ""))
@@ -427,13 +386,11 @@ def resolve_toolset(name: str, visited: set[str] | None = None, *, include_regis
 
 def _get_plugin_toolset_names() -> set[str]:
     """Registry toolset names absent from the static TOOLSETS dict."""
-    return {n for n in _registry_call("get_registered_toolset_names", ())
-            if n not in TOOLSETS and n not in DISABLED_BUILTIN_TOOLSETS}
+    return {n for n in _registry_call("get_registered_toolset_names", ()) if n not in TOOLSETS}
 
 
 def _get_registry_toolset_aliases() -> dict[str, str]:
-    return {alias: target for alias, target in _registry_call("get_registered_toolset_aliases", {}).items()
-            if alias not in DISABLED_BUILTIN_TOOLSETS and target not in DISABLED_BUILTIN_TOOLSETS}
+    return _registry_call("get_registered_toolset_aliases", {})
 
 
 def _display_alias(ts_name: str, aliases: dict[str, str]) -> Optional[str]:
@@ -472,13 +429,24 @@ def session_platform_tool_drops(platform: Optional[str]) -> frozenset:
                      for tool in resolve_toolset(name))
 
 
-def session_disabled_toolsets(disabled: Optional[list[str]], platform: Optional[str]) -> Optional[list[str]]:
-    """*disabled* plus every platform-gated toolset a session on *platform* does not get. An agent stores
-    this as its ``disabled_toolsets``, so the tool list, the tool_search listing and bridge, MCP refreshes
+def session_disabled_toolsets(
+    disabled: Optional[list[str]], platform: Optional[str], *, oneshot: bool = False,
+) -> Optional[list[str]]:
+    """*disabled* plus every platform-gated toolset a session on *platform* does not get, and for a *oneshot*
+    session the toolsets nobody is there to use (``agent.oneshot_footprint.ONESHOT_DISABLED_TOOLSETS``). An agent
+    stores this as its ``disabled_toolsets``, so the tool list, the tool_search listing and bridge, MCP refreshes
     and delegate children (which inherit it) all subtract the gated tools in ``_select_tool_names``."""
-    gated = [name for name, platforms in TOOLSET_SESSION_PLATFORMS.items()
-             if platform not in platforms and name not in (disabled or ())]
+    from agent.oneshot_footprint import ONESHOT_DISABLED_TOOLSETS
+    gated = [name for name, platforms in TOOLSET_SESSION_PLATFORMS.items() if platform not in platforms]
+    gated += ONESHOT_DISABLED_TOOLSETS if oneshot else ()
+    gated = [name for name in gated if name not in (disabled or ())]
     return [*(disabled or ()), *gated] if gated else disabled
+
+
+def tool_selection_key(enabled: Optional[list[str]], disabled: Optional[list[str]]) -> tuple:
+    """The toolset selection a tools[] snapshot was built from, order-free. Recorded next to the registry
+    generation: the tools[] freeze (``tools.mcp_tool_agent``) holds new tools back only while neither moved."""
+    return frozenset(enabled) if enabled is not None else None, frozenset(disabled or ())
 
 
 def agent_tool_drops(agent: Any) -> frozenset:
@@ -488,10 +456,21 @@ def agent_tool_drops(agent: Any) -> frozenset:
     return side_agent_tool_drops(agent) | session_platform_tool_drops(getattr(agent, "platform", None))
 
 
+def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*tools* as *agent* carries them: :func:`agent_tool_drops` removed and, in a one-shot session or a gateway
+    session that joins its delegations in the turn (``delegation.gateway_mode``), the joined ``delegate_task``
+    variant (``agent.oneshot_footprint.oneshot_tool_schemas``). Applied to FRESH definitions (load, MCP refresh)
+    before any merge: a pinned or carried entry keeps the bytes already sent."""
+    from agent.oneshot_footprint import agent_is_oneshot, oneshot_tool_schemas
+    from tools.delegate_tool_config import agent_joins_delegation
+    drops = agent_tool_drops(agent)
+    tools = [tool for tool in tools if (tool.get("function") or {}).get("name") not in drops] if drops else list(tools)
+    return oneshot_tool_schemas(tools) if agent_is_oneshot(agent) or agent_joins_delegation(agent) else tools
+
+
 def validate_toolset(name: str) -> bool:
-    return name not in DISABLED_BUILTIN_TOOLSETS and (
-        name in {"all", "*"} or name in TOOLSETS
-        or name in _get_plugin_toolset_names() or name in _get_registry_toolset_aliases())
+    return (name in {"all", "*"} or name in TOOLSETS
+            or name in _get_plugin_toolset_names() or name in _get_registry_toolset_aliases())
 
 
 def create_custom_toolset(name: str, description: str, tools: list[str] | None = None, includes: list[str] | None = None) -> None:

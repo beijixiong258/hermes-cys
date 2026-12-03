@@ -195,13 +195,13 @@ def _parse_tags(tags_value) -> list[str]:
     return [t.strip().strip("\"'") for t in tags_value.split(",") if t.strip()]
 
 
-def _is_skill_disabled(*names: str, platform: str | None = None, read_only: bool = False) -> bool:
+def _is_skill_disabled(*names: str, platform: str | None = None) -> bool:
     """Any of *names* disabled in config (one config load)? Platform precedence: explicit arg,
     ``HERMES_PLATFORM``, session ``HERMES_SESSION_PLATFORM``. A globally-disabled skill stays disabled on every platform
     (keep in sync with agent.skill_utils.get_disabled_skill_names)."""
     try:
-        from hermes_cli.config import load_config, load_config_readonly
-        skills_cfg = ((load_config_readonly(initialize_home=False) if read_only else load_config()) or {}).get("skills", {})
+        from hermes_cli.config import load_config
+        skills_cfg = load_config().get("skills", {})
         resolved_platform = platform or os.getenv("HERMES_PLATFORM")
         if not resolved_platform:
             with suppress(Exception):
@@ -226,8 +226,7 @@ def skill_search_dirs() -> tuple[list[tuple[int, Path]], Path]:
     return roots, active_skills_dir
 
 
-def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False,
-                   read_only: bool = False) -> list[dict[str, Any]]:
+def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False) -> list[dict[str, Any]]:
     """Every scanned skill resolved by ``agent.skill_utils.resolve_skill_catalog`` (status /
     load_name / tier / path), visible ones only unless *include_hidden*; cached per session.
     Resolution runs over ALL files first — skill_view ignores platform/disabled gates when
@@ -239,15 +238,14 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False,
     roots, _ = skill_search_dirs()
     signature = _skills_scan_signature([d for _t, d in roots], disabled)
     now = time.monotonic()
-    cached = None if read_only else _SKILLS_CACHE.get(cache_key)
+    cached = _SKILLS_CACHE.get(cache_key)
     if cached is not None and cached[0] == signature and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS:
         # Shallow copies: callers mutate the returned dicts (web_server annotates
         # s["enabled"]/s["usage"]); handing out cached objects would poison the cache.
         return [dict(s) for s in cached[2]]
     scanned = []
     for tier, scan_dir in roots:  # project dirs go through the quarantine chokepoint
-        _iter = (iter_project_skill_files if tier == TIER_PROJECT and not read_only
-                 else lambda d: iter_skill_index_files(d, "SKILL.md"))
+        _iter = iter_project_skill_files if tier == TIER_PROJECT else lambda d: iter_skill_index_files(d, "SKILL.md")
         for skill_md in _iter(scan_dir):
             if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
                 continue
@@ -272,8 +270,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False,
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
     # signature, so the next call re-scans instead of serving a torn result.
-    if not read_only:
-        _SKILLS_CACHE[cache_key] = (signature, now, skills)
+    _SKILLS_CACHE[cache_key] = (signature, now, skills)
     return [dict(s) for s in skills]
 
 
@@ -290,6 +287,21 @@ def sort_skills(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(skills, key=lambda s: (s.get("category") or "", s["name"]))
 
 
+def _host_skills(fn):
+    """*fn* reads this host's skill files: when skills are off (a hosted scope) it answers with the
+    refusal instead, for direct callers too, not only registry dispatch."""
+    import functools
+
+    @functools.wraps(fn)
+    def gated(*args, **kwargs):
+        from tools.hosted_tool_policy import host_feature_refusal
+        if refusal := host_feature_refusal("skills", fn.__name__):
+            return _fail(refusal)
+        return fn(*args, **kwargs)
+    return gated
+
+
+@_host_skills
 def skills_list(category: str | None = None, task_id: str | None = None) -> str:
     """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity."""
     try:
@@ -332,7 +344,7 @@ def _legacy_portable_skill_name(pm, namespace, bare):
                  if entry.get("plugin_key") in keys and entry.get("bare_name") == bare), None)
 
 
-def _resolve_plugin_skill(name, file_path, task_id, preprocess, *, inspect_only=False):
+def _resolve_plugin_skill(name, file_path, task_id, preprocess):
     """``plugin:skill`` dispatch: ``(result_json, None)`` when answered, else ``(None,
     local_category_name)`` to fall through to the flat-tree scan — categorized local skills also use
     ``category:skill`` in config/gateway prompts, so the on-disk ``category/skill`` form returns."""
@@ -347,19 +359,6 @@ def _resolve_plugin_skill(name, file_path, task_id, preprocess, *, inspect_only=
         namespace, bare = parse_qualified_name(name)
     if not is_valid_namespace(namespace):
         return _fail(f"Invalid namespace '{namespace}' in '{name}'. Namespaces must match [a-zA-Z0-9_-]+."), None
-    if inspect_only:
-        # Discovery and lazy memory-provider loading execute plugin code. Inspection
-        # can only consult the already populated registry, never initialize a plugin.
-        pm = get_plugin_manager()
-        if legacy := _legacy_portable_skill_name(pm, namespace, bare):
-            name = legacy
-            namespace = legacy.partition(":")[0]
-        skill_md = pm.find_plugin_skill(name)
-        if skill_md is not None:
-            return _serve_plugin_skill(
-                skill_md, namespace, bare, file_path=file_path,
-                preprocess=False, session_id=task_id, inspect_only=True), None
-        return None, f"{namespace}/{bare}"
     discover_plugins()  # idempotent
     pm = get_plugin_manager()
     if legacy := _legacy_portable_skill_name(pm, namespace, bare):
@@ -418,7 +417,7 @@ def _is_package_owned_markdown(path: Path, search_root: Path) -> bool:
     )
 
 
-def _collect_skill_candidates(name, local_category_name, all_dirs, *, metadata_only=False):
+def _collect_skill_candidates(name, local_category_name, all_dirs):
     """ALL (skill_dir, skill_md) candidates across every dir and lookup strategy (direct path,
     recursive by dir / frontmatter name, legacy flat <name>.md), deduped by resolved path.
     Every copy is returned so the caller resolves them via ``agent.skill_utils.pick_skill_candidate``
@@ -450,7 +449,7 @@ def _collect_skill_candidates(name, local_category_name, all_dirs, *, metadata_o
         # exposes the frontmatter name, so skill_view(name) must accept it too.
         for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md"):
             if (found_skill_md.parent.name == name
-                    or (not metadata_only and _safe_frontmatter(found_skill_md).get("name") == name)):
+                    or _safe_frontmatter(found_skill_md).get("name") == name):
                 _record(found_skill_md.parent, found_skill_md)
         # Legacy flat <name>.md anywhere under the dir. Markdown owned by an ancestor
         # directory skill loads through file_path and must not shadow a real skill.
@@ -503,10 +502,11 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
         and (e["name"] in still_missing or not _is_env_var_persisted(e["name"], env_snapshot))]
     setup_needed = bool(remaining)
     # Only vars actually set pass through to sandboxed execution (execute_code, terminal).
+    refused: list[str] = []
     if available_env_names := [e["name"] for e in required_env_vars if e["name"] not in remaining]:
         try:
             from tools.env_passthrough import register_env_passthrough
-            register_env_passthrough(available_env_names)
+            refused = register_env_passthrough(available_env_names)
         except Exception:
             logger.debug("Could not register env passthrough for skill %s", skill_name, exc_info=True)
     # Credential files for remote sandboxes: existing host files are registered,
@@ -532,6 +532,10 @@ def _skill_readiness(frontmatter: dict[str, Any], skill_name: str) -> tuple[dict
         extras["setup_help"] = setup_help
     if capture_result["gateway_setup_hint"]:
         extras["gateway_setup_hint"] = capture_result["gateway_setup_hint"]
+    if refused:  # otherwise the skill's commands fail auth with no hint why
+        extras["env_passthrough_refused"] = (
+            f"{', '.join(refused)} is a Hermes-managed credential and is never passed to the "
+            "terminal or execute_code; commands in this skill that need it will not see it.")
     missing_items = [f"env ${n}" for n in remaining] + [f"file {p}" for p in missing_cred_files]
     if setup_needed and (setup_note := _build_setup_note(status, missing_items, setup_help)):
         if _is_remote_env_backend(backend):
@@ -547,8 +551,7 @@ def _owning_search_dir(skill_md: Path, all_dirs) -> Optional[Path]:
     return max(owners, key=lambda d: len(d.parts), default=None)
 
 
-def locate_skill(name: str, local_category_name: Optional[str], roots, *,
-                 inspect_only=False, metadata_only=False, verify_quarantine=True):
+def locate_skill(name: str, local_category_name: Optional[str], roots):
     """Unique on-disk skill for *name* over ``(tier, dir)`` *roots*: cross-tier precedence
     (project > local > create_dir > external, shadowed copies logged), same-tier collision refusal,
     same-root identical-copy ranking, quarantine gate, not-found listing. ``(error_json, skill_dir,
@@ -558,20 +561,12 @@ def locate_skill(name: str, local_category_name: Optional[str], roots, *,
     if not all_dirs:
         return _fail(
             "Skills directory does not exist yet. It will be created on first install."), None, None
-    candidates = _collect_skill_candidates(
-        name, local_category_name, all_dirs, metadata_only=metadata_only)
+    candidates = _collect_skill_candidates(name, local_category_name, all_dirs)
     tier_of = {d: t for t, d in roots}
     if len(candidates) > 1:
         owned = [(c, _owning_search_dir(c[1], all_dirs)) for c in candidates]
-        ranked = [(tier_of[root], str(root), skill_candidate_rank(c[1], root), c[1])
-                  for c, root in owned]
-        if metadata_only:
-            # Do not hash/read documents just to break an identical-copy tie.
-            top = min(c[0] for c in ranked)
-            contenders = [i for i, c in enumerate(ranked) if c[0] == top]
-            won = contenders[0] if len(contenders) == 1 else None
-        else:
-            won, contenders = pick_skill_candidate(ranked)
+        won, contenders = pick_skill_candidate([
+            (tier_of[root], str(root), skill_candidate_rank(c[1], root), c[1]) for c, root in owned])
         if won is not None:
             if dropped := [str(smd) for i, (_sd, smd) in enumerate(candidates) if i != won]:
                 logger.info("Skill '%s' resolved to %s by precedence (project > local > create_dir > "
@@ -596,17 +591,16 @@ def locate_skill(name: str, local_category_name: Optional[str], roots, *,
     skill_dir, skill_md = candidates[0] if candidates else (None, None)
     # Quarantine gate: a project-tier skill with a dangerous scan verdict must not
     # load even by explicit name (same chokepoint the index and skills_list use).
-    if (skill_md is not None and verify_quarantine
-            and tier_of.get(_owning_search_dir(skill_md, all_dirs)) == TIER_PROJECT):
+    if skill_md is not None and tier_of.get(_owning_search_dir(skill_md, all_dirs)) == TIER_PROJECT:
         from agent.skill_utils import is_quarantined_project_skill
-        if is_quarantined_project_skill(skill_md, persist_cache=not inspect_only):
+        if is_quarantined_project_skill(skill_md):
             return _fail(
                 f"Project skill '{name}' is quarantined: the security scan flagged its content as "
                 "dangerous. It will not load until the repo's skill content changes and passes a re-scan.",
                 hint="Inspect the skill in the repo checkout, or untrust the repo with "
                 "`hermes skills untrust`."), None, None
     if not skill_md or not skill_md.exists():
-        available = [] if inspect_only else [s["name"] for s in sort_skills(find_all_skills())[:20]]
+        available = [s["name"] for s in sort_skills(find_all_skills())[:20]]
         return _fail(f"Skill '{name}' not found.", available_skills=available,
                      hint="Use skills_list to see all available skills"), None, None
     return None, skill_dir, skill_md
@@ -636,81 +630,13 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
-
-def resolve_skill_inspection_targets(name: str, file_path: str | None = None) -> dict:
-    """Resolve inspection metadata without reading skill text or loading plugin code.
-
-    Frontmatter-only aliases cannot be resolved without reading unreviewed content;
-    callers must use a directory/category name. Runtime loading still enforces the
-    platform, disabled-skill and quarantine gates after the paths are reviewed.
-    """
-    from agent.skill_utils import is_valid_namespace, parse_qualified_name
-    from tools.path_security import has_traversal_component, validate_within_dir
-
-    if error := skill_lookup_path_error(name):
-        raise ValueError(error)
-    if file_path is not None and not isinstance(file_path, str):
-        raise ValueError("Skill file_path must be a string.")
-    local_category_name = None
-    skill_md = None
-    trusted_root = None
-    if ":" in name:
-        from hermes_cli.plugins import get_plugin_manager
-        namespace, bare = parse_qualified_name(name)
-        if not is_valid_namespace(namespace):
-            raise ValueError("Invalid skill namespace.")
-        pm = get_plugin_manager()
-        if legacy := _legacy_portable_skill_name(pm, namespace, bare):
-            name = legacy
-            namespace = legacy.partition(":")[0]
-        skill_md = pm.find_plugin_skill(name)
-        if skill_md is not None:
-            skill_dir = skill_md.parent
-            trusted_root = skill_dir.resolve()
-        else:
-            local_category_name = f"{namespace}/{bare}"
-            if error := skill_lookup_path_error(local_category_name):
-                raise ValueError(error)
-    if skill_md is None:
-        roots, _ = skill_search_dirs()
-        all_dirs = [d for _t, d in roots]
-        error, skill_dir, skill_md = locate_skill(
-            name, local_category_name, roots,
-            inspect_only=True, metadata_only=True, verify_quarantine=False)
-        if error is not None:
-            raise ValueError(json.loads(error).get("error", "Skill target is unresolved."))
-        roots = [d.resolve() for d in all_dirs]
-        trusted_root = next((d for d in roots if skill_md.resolve().is_relative_to(d)), None)
-        if trusted_root is None:
-            raise ValueError("Skill document escapes the configured skill roots.")
-    root = (skill_dir or skill_md.parent).resolve()
-    main = skill_md.resolve()
-    if error := validate_within_dir(main, root):
-        raise ValueError(error)
-    if file_path and skill_dir is None:
-        raise ValueError("Flat skills have no linked-file directory.")
-    if file_path and has_traversal_component(file_path):
-        raise ValueError("Path traversal ('..') is not allowed.")
-    target = (root / file_path).resolve() if file_path else main
-    if error := validate_within_dir(target, root):
-        raise ValueError(error)
-    if not main.is_file() or not target.is_file():
-        raise ValueError("Skill document or linked file does not exist.")
-    return {"root": str(root), "trusted_root": str(trusted_root),
-            "main_path": str(main), "target_path": str(target),
-            "resolved_paths": {"name": str(main), **({"file_path": str(target)} if file_path else {})}}
-
-
+@_host_skills
 def skill_view(
-    name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True,
-    inspect_only: bool = False) -> str:
+    name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
     """View a skill (SKILL.md) or a file within its directory, as JSON. ``name`` is a skill name
     or path ("axolotl", "03-fine-tuning/axolotl"); "<plugin>:<skill>" resolves plugin-provided
     skills. ``preprocess`` applies the configured SKILL.md template / inline shell rendering;
-    slash/preload callers render the message themselves. ``inspect_only`` serves raw
-    documentation without shell rendering, setup, plugin loading or usage persistence."""
-    if not isinstance(inspect_only, bool):
-        return _fail("inspect_only must be a boolean.")
+    slash/preload callers render the message themselves."""
     try:
         # Validate before the ':' dispatch so a Windows drive path (C:\skills\foo) can't be
         # reinterpreted as a plugin namespace.
@@ -718,8 +644,7 @@ def skill_view(
             return _fail(lookup_error, hint=_LOOKUP_HINT)
         local_category_name: str | None = None
         if ":" in name:  # plugin registry; bare names use the flat-tree scan below
-            served, local_category_name = _resolve_plugin_skill(
-                name, file_path, task_id, preprocess, inspect_only=inspect_only)
+            served, local_category_name = _resolve_plugin_skill(name, file_path, task_id, preprocess)
             if served is not None:
                 return served
         # The fall-through form (namespace/bare) joins onto each search dir too; re-validate it
@@ -728,9 +653,7 @@ def skill_view(
             return _fail(lookup_error, hint=_LOOKUP_HINT)
         roots, active_skills_dir = skill_search_dirs()
         all_dirs = [d for _t, d in roots]
-        error, skill_dir, skill_md = locate_skill(
-            name, local_category_name, roots, inspect_only=inspect_only,
-            metadata_only=inspect_only)
+        error, skill_dir, skill_md = locate_skill(name, local_category_name, roots)
         if error is not None:
             return error
         try:  # read once — reused for platform check and main content
@@ -745,15 +668,12 @@ def skill_view(
         # Disabled by declared name, or by the exact path that IS this copy's load name (a same-tier
         # duplicate's row) — whatever alias reached it; an unrelated copy at that path elsewhere is not.
         rel = _owned_relative(skill_dir, skill_md, all_dirs)
-        if _is_skill_disabled(resolved_name, rel, read_only=inspect_only) and (
-                _is_skill_disabled(resolved_name, read_only=inspect_only) or any(
-                    e["path"] == skill_md and e["load_name"] == rel
-                    for e in _skill_catalog(skip_disabled=True, include_hidden=True, read_only=inspect_only))):
+        if _is_skill_disabled(resolved_name, rel) and (_is_skill_disabled(resolved_name) or any(
+                e["path"] == skill_md and e["load_name"] == rel for e in _skill_catalog(skip_disabled=True, include_hidden=True))):
             return _fail(f"Skill '{resolved_name}' is disabled. Enable it with `hermes skills` or inspect the files directly on disk.")
         if file_path and skill_dir:
             return _serve_skill_file(
-                skill_dir, file_path, name, list_available=True, mark_read=not inspect_only,
-                inspect_only=inspect_only,
+                skill_dir, file_path, name, list_available=True, mark_read=True,
                 hint="Use a relative path within the skill directory")
         # tags/related_skills: metadata.hermes.* (agentskills.io) first, then top-level.
         metadata = frontmatter.get("metadata")
@@ -766,8 +686,8 @@ def skill_view(
         except ValueError:  # external skill — relative to its own parent dir
             rel_path = str(skill_md.relative_to(skill_md.parent.parent)) if skill_md.parent.parent else skill_md.name
         skill_name = frontmatter.get("name", skill_md.stem if not skill_dir else skill_dir.name)
-        readiness, readiness_extras = ({}, {"inspect_only": True, "readiness_checked": False}) if inspect_only else _skill_readiness(frontmatter, skill_name)
-        rendered_content = content if inspect_only or not preprocess else _preprocess_skill(
+        readiness, readiness_extras = _skill_readiness(frontmatter, skill_name)
+        rendered_content = content if not preprocess else _preprocess_skill(
             content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
         # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
         # Loading the skill IS the activation moment: ensure each declared
@@ -778,7 +698,7 @@ def skill_view(
         declared_deps = frontmatter.get("deps") or []
         if isinstance(declared_deps, str):
             declared_deps = [declared_deps]
-        if not inspect_only and isinstance(declared_deps, list) and declared_deps:
+        if isinstance(declared_deps, list) and declared_deps:
             failed_deps = []
             for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
                 try:
@@ -806,8 +726,7 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
-        if not inspect_only:
-            _mark_background_review_read(skill_md)
+        _mark_background_review_read(skill_md)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]
         if isinstance(metadata, dict):
@@ -819,13 +738,13 @@ def skill_view(
 
 SKILLS_LIST_SCHEMA = {
     "name": "skills_list",
-    "description": "列出可用技能的名称和描述；用 skill_view(name) 加载完整内容。",
+    "description": "List available skills (name + description). Use skill_view(name) to load full content.",
     "parameters": {
         "type": "object",
         "properties": {
             "category": {
                 "type": "string",
-                "description": "可选，按分类筛选结果。",
+                "description": "Optional category filter to narrow results",
             }
         },
         "required": [],
@@ -834,22 +753,17 @@ SKILLS_LIST_SCHEMA = {
 
 SKILL_VIEW_SCHEMA = {
     "name": "skill_view",
-    "description": "读取技能的 SKILL.md 或关联参考、模板、脚本。首次返回正文和 linked_files，再用 file_path 读取关联文件；inspect_only=true 仅检查原文，不激活技能。",
+    "description": "Load a skill's SKILL.md, or one of its linked references, templates or scripts. The first call returns SKILL.md plus a 'linked_files' dict; call again with file_path to read one.",
     "parameters": {
         "type": "object",
         "properties": {
             "name": {
                 "type": "string",
-                "description": "技能名称或相对路径；用 skills_list 查看。插件技能使用 <plugin>:<skill> 形式。",
+                "description": "The skill name (use skills_list to see available skills). For plugin-provided skills, use the qualified form 'plugin:skill'.",
             },
             "file_path": {
                 "type": "string",
-                "description": "可选，技能内关联文件的路径，如 references/api.md、templates/config.yaml、scripts/validate.py；省略时读取主 SKILL.md。",
-            },
-            "inspect_only": {
-                "type": "boolean",
-                "description": "仅读取技能原文，不执行预处理命令、不准备凭据、不加载插件或写入使用记录。",
-                "default": False,
+                "description": "OPTIONAL: Path to a linked file within the skill (e.g., 'references/api.md', 'templates/config.yaml', 'scripts/validate.py'). Omit to get the main SKILL.md content.",
             },
         },
         "required": ["name"],
@@ -873,11 +787,7 @@ def _skill_view_with_bump(args, **kw):
     # possibly-pruned transcript copy (#95976). No dedup in the fork; None also keeps its views
     # out of the parent's bucket.
     dedup_task_id = None if is_background_review() else task_id
-    inspect_only = args.get("inspect_only", False)
-    result = skill_view(name, file_path=args.get("file_path"), task_id=task_id,
-                        inspect_only=inspect_only)
-    if inspect_only:
-        return result  # no activation, usage counters, review marks or dedup bucket
+    result = skill_view(name, file_path=args.get("file_path"), task_id=task_id)
     with suppress(Exception):
         parsed = json.loads(result)
         if isinstance(parsed, dict) and parsed.get("success"):

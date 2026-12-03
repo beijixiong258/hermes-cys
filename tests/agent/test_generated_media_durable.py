@@ -26,7 +26,6 @@ from pathlib import Path
 import pytest
 
 from agent.image_gen_provider import save_b64_image
-from agent.video_gen_provider import save_b64_video
 from gateway.platforms import base
 
 PNG_1PX = bytes.fromhex(
@@ -43,8 +42,8 @@ def _backdate_hours(path, hours: float = 25.0) -> None:
 
 @pytest.mark.parametrize(
     "save, sweeper",
-    [(save_b64_image, base.cleanup_image_cache), (save_b64_video, base.cleanup_video_cache)],
-    ids=["image", "video"],
+    [(save_b64_image, base.cleanup_image_cache)],
+    ids=["image"],
 )
 def test_old_generated_media_is_not_swept(tmp_path, monkeypatch, save, sweeper):
     # Profile home so the check-time per-profile cache roots (built from

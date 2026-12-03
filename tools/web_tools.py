@@ -314,6 +314,10 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         "original_response_size": 0, "final_response_size": 0,
     }
 
+    if not isinstance(query, str) or not query.strip():
+        # Every backend rejects an empty query; refusing here keeps the model's malformed call from
+        # walking the whole provider fallback chain and gives it an error it can act on.
+        return tool_error("web_search needs a non-empty 'query' string.", success=False)
     try:
         from tools.interrupt import is_interrupted
         if is_interrupted():
@@ -514,17 +518,17 @@ from tools.registry import registry, tool_error
 
 WEB_SEARCH_SCHEMA = {
     "name": "web_search",
-    "description": "搜索网页，返回标题、URL 和摘要，默认 5 条；用 web_extract 读取页面。查询原样传给当前后端；site:domain、filetype:pdf、intitle:word、-term 和精确短语等运算符是否生效取决于后端。",
+    "description": "Search the web: returns titles, URLs and snippets (5 by default). Read pages with web_extract. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
     "parameters": {
         "type": "object",
         "properties": {
             "query": {
                 "type": "string",
-                "description": "网络搜索词，可包含后端支持的 site:example.com、filetype:pdf、intitle:word、-term 或带双引号的精确短语。"
+                "description": "The search query to look up on the web. You may include backend-supported operators such as site:example.com, filetype:pdf, intitle:word, -term, or \"exact phrase\"."
             },
             "limit": {
                 "type": "integer",
-                "description": "最多返回的结果数，默认 5。",
+                "description": "Maximum number of results to return. Defaults to 5.",
                 "minimum": 1,
                 "maximum": 100,
                 "default": 5
@@ -536,19 +540,19 @@ WEB_SEARCH_SCHEMA = {
 
 WEB_EXTRACT_SCHEMA = {
     "name": "web_extract",
-    "description": "从网页或 PDF URL 提取 Markdown/文本，不做 LLM 摘要。默认每页返回 15000 字符；超过预算时返回头尾片段，末尾给出全文保存路径和 read_file 分页方式。内嵌图片显示为 [IMAGE: alt]，保留真实图片 URL。页面失败、超时或需要 JS、登录、点击时，改用浏览器工具。",
+    "description": "Extract content from web page URLs. Returns clean page content in markdown/text (no LLM summarization — fast). Also works with PDF URLs (arxiv papers, documents) — pass the PDF link directly. Pages within the char budget (default 15000) return whole; larger pages return a head+tail window with a footer telling you the full text's saved file path and the read_file call to page through the omitted middle. Inline images appear as [IMAGE: alt] placeholders; real image URLs are kept as links. If a URL fails, times out, or needs JS, login or clicks, use a browser tool instead.",
     "parameters": {
         "type": "object",
         "properties": {
             "urls": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "要提取的 URL 列表，每次最多 5 个。",
+                "description": "List of URLs to extract content from (max 5 URLs per call)",
                 "maxItems": 5
             },
             "char_limit": {
                 "type": "integer",
-                "description": "可选，每页返回的字符预算，默认 15000。超出时返回头尾片段并将全文保存到文件；需要更多正文时可提高此值。",
+                "description": "Optional per-page character budget sent back (default 15000). Pages larger than this are head+tail truncated with the full text stored to disk. Raise it when you need more of a long page inline.",
                 "minimum": 2000
             }
         },

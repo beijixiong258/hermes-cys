@@ -3,7 +3,6 @@ resolved through the module object so test patches on ``hermes_cli.setup.<name>`
 
 import logging
 from tools import tool_backend_helpers
-from hermes_cli import nous_subscription
 
 logger = logging.getLogger("hermes_cli.setup")
 
@@ -129,15 +128,6 @@ def _image_gen_row(config, feats):
     return ("Image Generation", False, "FAL_KEY or OPENAI_API_KEY")
 
 
-def _video_gen_row(config, feats):
-    # Opt-in via `hermes tools` → Video Generation. Only show the row when a plugin reports
-    # available so we don't badger users who don't care about video gen with a "missing" line.
-    if feats.video_gen.managed_by_nous:
-        return ("Video Generation (FAL via Nous subscription)", True, None)
-    backend = _first_available_plugin_provider("video_gen_registry")
-    return (f"Video Generation ({backend})", True, None) if backend else None
-
-
 def _tts_row(config, feats):
     # Configured provider, gated on its key (or local install)
     if feats.tts.managed_by_nous:
@@ -178,7 +168,7 @@ def _always_on_rows(config, feats):
 
 
 _TOOL_ROW_BUILDERS = (
-    _vision_row, _web_row, _browser_row, _image_gen_row, _video_gen_row, _tts_row, _stt_row,
+    _vision_row, _web_row, _browser_row, _image_gen_row, _tts_row, _stt_row,
     _modal_row, _skills_hub_row, _always_on_rows)
 
 
@@ -196,6 +186,7 @@ def _print_section_header(title):
 def _print_setup_summary(config: dict, hermes_home):
     """Print the setup completion summary."""
     from hermes_constants import display_hermes_home as _dhh
+    from hermes_cli import nous_subscription
     # Provider readiness — the one thing setup must produce. A user who cancelled the API-key
     # prompt mid-wizard used to exit "successfully" with NO working model; say so loudly.
     try:

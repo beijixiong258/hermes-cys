@@ -12,7 +12,7 @@ from hermes_cli.nous_account import (
 from tools.managed_tool_gateway import is_managed_tool_gateway_ready
 from utils import is_truthy_value
 from tools.tool_backend_helpers import (
-    fal_key_is_configured, has_direct_modal_credentials, normalize_browser_cloud_provider, normalize_modal_mode,
+    coerce_modal_mode, fal_key_is_configured, has_direct_modal_credentials, normalize_browser_cloud_provider,
     resolve_modal_backend_state, resolve_openai_audio_api_key
 )
 
@@ -47,9 +47,6 @@ _FEATURES: dict[str, _FeatureSpec] = {
     ),
     "image_gen": _FeatureSpec(
         "Image generation", True, "fal", "fal-queue", ("image_gen", "provider"), "Image generation", "FAL key",
-    ),
-    "video_gen": _FeatureSpec(
-        "Video generation", False, "fal-video", "fal-queue", ("video_gen", "provider"), "Video generation (FAL)", "FAL key",
     ),
     "tts": _FeatureSpec(
         "OpenAI TTS", True, "openai-audio", "openai-audio", ("tts", "provider"),
@@ -296,7 +293,6 @@ def managed_image_partner(config: dict[str, object]) -> Optional[str]:
 
 
 def _fal_feature(key: str, tool_enabled: bool, direct: bool, managed: bool, selected: Optional[str]) -> NousFeatureState:
-    # image_gen / video_gen: same FAL_KEY, independently gated managed availability.
     fal_managed = tool_enabled and managed and not direct
     if selected not in (None, "nous") or (selected is None and direct):
         label = "FAL"
@@ -389,7 +385,7 @@ def _browser_feature(
 
 def _modal_feature(terminal_cfg: dict[str, object], tool_enabled: bool, managed: bool, managed_tools_flag: bool) -> NousFeatureState:
     terminal_backend = _norm(terminal_cfg.get("backend"), "local")
-    modal_mode = normalize_modal_mode(terminal_cfg.get("modal_mode"))
+    modal_mode = coerce_modal_mode(terminal_cfg.get("modal_mode"))
     direct_modal = has_direct_modal_credentials()
     modal_state = resolve_modal_backend_state(modal_mode, has_direct=direct_modal, managed_ready=managed, managed_enabled=managed_tools_flag)
     is_modal = terminal_backend == "modal"
@@ -419,7 +415,7 @@ def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *
     # availability is then narrowed by coverage (the pool funds image but not video, etc.).
     nous_auth_present = bool(account_info and account_info.logged_in)
     managed_tools_flag = nous_auth_present and account_info.tool_gateway_entitled
-    enabled = {key: _toolset_enabled(config, key) for key in ("web", "image_gen", "video_gen", "tts", "browser", "terminal")}
+    enabled = {key: _toolset_enabled(config, key) for key in ("web", "image_gen", "tts", "browser", "terminal")}
     # Stored selections (strict model): "nous" = managed gateway; vendor name = that vendor direct;
     # None = never configured (autodetect). Lockstep with tool_backend_helpers.read_selection: a
     # merged ``stt.provider: local`` here means the raw file holds it — a genuine selection.
@@ -449,7 +445,6 @@ def get_nous_subscription_features(config: Optional[dict[str, object]] = None, *
     features = {  # insertion order == _FEATURE_ORDER
         "web": _web_feature(_section(config, "web"), enabled["web"], managed["web"], use_gateway["web"], direct_firecrawl),
         "image_gen": _fal("image_gen"),
-        "video_gen": _fal("video_gen"),
         "tts": tts,
         "stt": stt,
         "browser": _browser_feature(
@@ -498,14 +493,12 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
             continue
         _select_nous(config, key)
         changed.add(key)
-    # Video gen is not funded by the free tool pool: only wire managed video for entitled (paid) users.
-    for key, category in (("image_gen", None), ("video_gen", "fal-video")):
-        if key in selected_toolsets and not fal_key_is_configured() and (category is None or account_info.tool_gateway_entitled_for(category)):
-            model = None
-            if key == "image_gen" and not features.features[key].explicit_configured:
-                model = _krea_image_default(config, account_info)
-            _select_nous(config, key, model=model)
-            changed.add(key)
+    if "image_gen" in selected_toolsets and not fal_key_is_configured():
+        model = None
+        if not features.image_gen.explicit_configured:
+            model = _krea_image_default(config, account_info)
+        _select_nous(config, "image_gen", model=model)
+        changed.add("image_gen")
     return changed
 
 
@@ -525,7 +518,6 @@ def _get_gateway_direct_credentials() -> dict[str, bool]:
         # with no stored selection (the autodetect cascade in tools/web_tools.py picks it up), so it must
         # not be classified "unconfigured" and pre-checked (#92647).
         "image_gen": fal_direct,
-        "video_gen": fal_direct,
         "tts": audio_direct or _any_env("ELEVENLABS_API_KEY"),
         "stt": audio_direct or _any_env("GROQ_API_KEY", "MISTRAL_API_KEY"),
         "browser": (

@@ -144,41 +144,38 @@ def _build_probe_line() -> str:
     # Compact factual summary; ONE line so it doesn't dominate the prompt.
     bits: list[str] = []
     if py3_ver:
-        bits.append(f"python3={py3_ver}" + ("" if py3_has_pip else '（没有 pip 模块）'))
+        bits.append(f"python3={py3_ver}" + ("" if py3_has_pip else " (no pip module)"))
     else:
-        bits.append('python3=未安装')
+        bits.append("python3=missing")
     if py_ver and py_ver != py3_ver:
         bits.append(f"python={py_ver}")
     elif not py_ver and py3_ver:
         # Common on Debian/Ubuntu — stop the model typing `python`.
-        bits.append('python=未安装（使用 python3）')
+        bits.append("python=missing (use python3)")
     if pip_bound_to:
         if mismatch:
-            bits.append(f"pip→python{pip_bound_to}（版本不匹配）")
+            bits.append(f"pip→python{pip_bound_to} (mismatch)")
         elif not py3_has_pip:
             bits.append(f"pip→python{pip_bound_to}")  # pip script works, `-m pip` doesn't
     elif not py3_has_pip:
         # (when `pip` is off PATH but `python3 -m pip` works, say nothing)
-        bits.append('pip=未安装')
+        bits.append("pip=missing")
     if py3_pep668:
-        bits.append('PEP 668=启用（使用 venv 或 uv）')
+        bits.append("PEP 668=yes (use venv or uv)")
     if has_uv:
-        bits.append('uv=已安装')
-    return 'Python 工具链：' + ", ".join(bits) + "."
+        bits.append("uv=installed")
+    return "Python toolchain: " + ", ".join(bits) + "."
 
 
-def get_environment_probe_line(*, force_refresh: bool = False) -> str:
+def get_environment_probe_line() -> str:
     """Return the cached probe line (building it on first call); "" when the
     environment is clean, so the prompt assembler drops the section. Waits at most
     ``_PROBE_WAIT_TIMEOUT`` on the single worker, then fails open with "".
-    ``force_refresh`` is for tests.
 
     A wedged probe subprocess (#67964) therefore can never block system-prompt construction — at worst the
     toolchain line is absent from prompts built while the probe is stuck.
     """
     global _WAIT_ALREADY_TIMED_OUT
-    if force_refresh:
-        _reset_cache_for_tests()
     # Resolve the backend HERE, in the caller's context: under gateway multiplexing the
     # routed profile's backend lives in the per-turn terminal scope, which the worker
     # thread does not inherit. Remote backends answer "" without consulting the cache

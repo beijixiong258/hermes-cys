@@ -92,14 +92,18 @@ def _response_status(qid: str, answers: dict, multi: bool) -> tuple:
     return ("skipped" if qid in answers else "unanswered"), None
 
 
-def _result(normalized: list[dict], reply: dict) -> str:
+def _result(normalized: list[dict], reply: dict, shown: list[dict] | None = None) -> str:
     """Result JSON from a callback reply ``{"answers": {qid: raw | None}, "outcome", "notice"?}``:
     every response carries ``status`` and ``user_response`` (null unless answered); ``outcome``
-    says how the wait ended and ``notice`` (surface-supplied) says why."""
+    says how the wait ended and ``notice`` (surface-supplied) says why. A picked display-copy
+    choice (from ``shown``) maps back to the raw choice by position."""
     answers = reply.get("answers") or {}
     responses = []
-    for entry in normalized:
+    for entry, seen in zip(normalized, shown or normalized):
         status, value = _response_status(entry["qid"], answers, entry["multi_select"])
+        back = dict(zip(seen["choices_offered"] or [], entry["choices_offered"] or []))
+        if back and value:
+            value = [back.get(v, v) for v in value] if isinstance(value, list) else back.get(value, value)
         responses.append({"question": entry["question"], "choices_offered": entry["choices_offered"],
                           "status": status, "user_response": value})
     result: dict[str, object] = {"responses": responses, "outcome": reply["outcome"]}
@@ -116,13 +120,32 @@ def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
         return tool_error(error)
     if callback is None:
         return tool_error(_UNAVAILABLE)
+    from agent.redact import redact_approval_display
     from tools.human_input_hooks import human_input_request
+
+    def prose(texts):
+        if not texts:
+            return texts
+        out: list[str] = []
+        for text in (redact_approval_display(t, prose=True) for t in texts):
+            label, n = text, 1
+            while label in out:  # choices that redact alike (two `***` secrets) stay distinct, so a pick maps back to its own raw
+                n += 1
+                label = f"{text} ({n})"
+            out.append(label)
+        return out
+    # Every surface renders the prose display copy of the question and choices; the result echoes the raw text.
+    shown = []
+    for q in normalized:
+        offered = prose(q["choices_offered"])
+        shown.append({**q, "question": prose([q["question"]])[0], "choices_offered": offered,
+                      "choices": mark_recommended(list(offered)) if offered else None})
     # Observers see the questions only; the answers stay in the tool result.
-    with human_input_request("clarify", prompt="\n".join(q["question"] for q in normalized)) as human:
+    with human_input_request("clarify", prompt="\n".join(q["question"] for q in shown)) as human:
         try:
-            reply = callback(normalized)
+            reply = callback(shown)
             human.outcome = str(reply.get("outcome") or "")
-            return _result(normalized, reply)
+            return _result(normalized, reply, shown)
         except Exception as exc:
             human.outcome = "error"
             return tool_error(f"Failed to get user input: {exc}")
@@ -136,7 +159,25 @@ def check_clarify_requirements() -> bool:
 CLARIFY_SCHEMA = {
     "name": "clarify",
     "description": (
-        f"需要用户决策或反馈时提问。questions 接收 1–{MAX_QUESTIONS} 项，单个问题也使用数组；相互独立的问题合并提交，有依赖的问题分开询问。单选最多 {MAX_CHOICES} 项，推荐项排首位，界面自动添加其他输入；multi_select=true 为多选，省略 choices 为开放问题。选项写在 choices 中，以便界面提供可点击条目。按问题顺序返回 responses 和 outcome；响应状态为 answered、skipped 或 unanswered，非 answered 时 user_response 为 null。outcome 为 submitted、cancelled、timed_out 或 undelivered，未提交结束时附原因说明。"
+        "Ask the user one or more questions when you need a decision or feedback. "
+        "Pass every question "
+        f"in `questions` (1-{MAX_QUESTIONS} entries) — a single question is a "
+        "one-entry array, and several INDEPENDENT questions belong in ONE "
+        "call (one form beats a chain of clarify calls; if one answer would "
+        "change another question, ask separately). Per question: "
+        f"single-select (up to {MAX_CHOICES} choices — put your recommended "
+        "option FIRST, the UI marks it '(Recommended)' and auto-appends an "
+        "'Other' free-text row), multi-select (multi_select=true), or "
+        "open-ended (omit choices). Options go ONLY in `choices`, never "
+        "enumerated inside the question text (choices render as pickable "
+        "rows; options written into the question are dead prose the user "
+        "can't click). Result: {responses: [...], outcome} in question order. "
+        "Each response has status answered, skipped or unanswered "
+        "(user_response is null unless answered); outcome is submitted, "
+        "cancelled, timed_out or undelivered, with a notice saying why "
+        "when the wait ended without a submit. Prefer deciding "
+        "low-stakes questions yourself; don't use this for dangerous-command "
+        "confirmation (the terminal tool handles that)."
     ),
     "parameters": {
         "type": "object",
@@ -146,7 +187,10 @@ CLARIFY_SCHEMA = {
                 "minItems": 1,
                 "maxItems": MAX_QUESTIONS,
                 "description": (
-                    "问题数组。每项包含不带选项的问题正文，可选 choices（推荐项在前；自由回答时省略）和 multi_select。回答按题目顺序返回，并带上原问题。"
+                    "The question(s). Each: question text (options excluded), "
+                    "optional choices (recommended first; omit for free-text), "
+                    "optional multi_select. Responses come back in question "
+                    "order with the question text echoed."
                 ),
                 "items": {
                     "type": "object",
@@ -177,4 +221,5 @@ registry.register(
     handler=lambda args, **kw: clarify_tool(args.get("questions"), callback=kw.get("callback")),
     check_fn=check_clarify_requirements,
     emoji="❓",
+    self_checked_args=("questions",),
 )

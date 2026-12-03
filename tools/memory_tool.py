@@ -268,14 +268,14 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
         if gate_result is not None:
             return "rejected", gate_result
         return _applied(store.apply_batch(target, operations))
-    # Reject calls that provide neither action (single-op) nor operations
-    # (batch).  Without this guard the dispatch falls through to the generic
+    # Reject calls with neither operations[] nor the legacy top-level action.
+    # Without this guard the dispatch falls through to the generic
     # "Unknown action 'None'" error, which gives the model no signal about
     # *why* the call was malformed and can trigger repeated retries. (#64291)
     if not action and not operations:
         return _invalid(
-            "Missing required parameter: provide 'action' (add/patch/remove) "
-            "or 'operations' (batch list). Got neither."
+            "Missing required parameter: 'operations', a list of {action: add/patch/remove, "
+            "content?, old_text?} changes; a single change is a one-item list."
         )
     if action == "replace":
         return _invalid(_REPLACE_REMOVED)
@@ -373,62 +373,78 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
 MEMORY_SCHEMA = {
     "name": "memory",
     "description": (
-        "保存跨会话有效的持久事实。user 保存用户身份、偏好和表达风格；memory 保存环境、约定、工具特点及经验。多项修改用同一 target 的 operations 原子执行，最终状态才检查字符预算；可在一批中整理旧条目并新增内容。add 新增，patch 仅替换 old_text 对应片段并保留其余正文，remove 删除整条；单项也可直接使用 action/content/old_text。保留原文自然分段。任务进度可用 session_search 查询，可复用流程整理为技能。"
+        "Save durable facts to persistent memory that survive across sessions. Memory is "
+        "injected into every future turn, so keep entries compact and high-signal.\n\n"
+        "HOW: make ALL your changes to one target in ONE call via an 'operations' array (each "
+        "item: {action, content?, old_text?}). The batch applies atomically and the char limit is "
+        "checked only on the FINAL result — so a single call can remove/patch stale entries "
+        "to free room AND add new ones, even when an add alone would overflow. The response "
+        "reports current/limit chars and confirms completion; one batch call finishes the "
+        "update, so don't repeat it.\n\n"
+        "WHEN: only for facts that apply to EVERY session regardless of task: who the user "
+        "is, stable environment facts, standing conventions with no task home. Anything "
+        "learned while doing a task (procedures, pitfalls, and the user's preferences and "
+        "corrections for that kind of work) belongs in the task's skill via skill_manage, "
+        "where it loads only when relevant; memory is injected into every turn and must "
+        "stay small.\n\n"
+        "IF FULL: an add is rejected with the current entries shown. Reissue as ONE batch that "
+        "removes or shortens enough stale entries and adds the new one together.\n\n"
+        "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
+        "notes (environment, conventions, tool quirks, lessons).\n\n"
+        "SKIP: trivial/obvious info, easily re-discovered facts, raw data dumps, task progress, "
+        "completed-work logs, temporary TODO state (use session_search for those). Reusable "
+        "procedures belong in a skill, not memory."
     ),
+    # Each field is advertised once, inside operations[]. The handler still ACCEPTS the
+    # top-level single-op shape (action/content/old_text) and the new_text alias: models
+    # drift and older transcripts replay them.
     "parameters": {
         "type": "object",
         "properties": {
-            "action": {
-                "type": "string",
-                "enum": ["add", "patch", "remove"],
-                "description": "单项操作：add、patch 或 remove；使用 operations 时省略。"
-            },
             "target": {
                 "type": "string",
                 "enum": ["memory", "user"],
-                "description": "记忆目标：memory 为个人笔记，user 为用户资料。"
-            },
-            "content": {
-                "type": "string",
-                "description": "add 为新增条目；patch 为替换 old_text 片段的新文本，其余正文保留。别名为 new_text。"
-            },
-            "old_text": {
-                "type": "string",
-                "description": "patch/remove 必填，来自唯一条目的匹配文本。patch 要求该片段在条目内只出现一次；remove 删除匹配的整条。add 时省略。"
-            },
-            "new_text": {
-                "type": "string",
-                "description": "content 的别名；同时提供时以 content 为准。"
+                "description": "Which memory store: 'memory' for personal notes, 'user' for user profile."
             },
             "operations": {
                 "type": "array",
                 "description": (
-                    "原子执行的批量操作数组，只检查最终字符预算。多项修改或整理空间时优先使用，每项格式为 {action, content?, old_text?}。"
+                    "Changes applied atomically in one call against the final char budget; "
+                    "a single change is a one-item list."
                 ),
                 "items": {
                     "type": "object",
                     "properties": {
                         "action": {"type": "string", "enum": ["add", "patch", "remove"]},
-                        "content": {"type": "string", "description": "add/patch 的新正文，同上层 content。"},
-                        "new_text": {"type": "string", "description": "批量操作中 content 的别名。"},
-                        "old_text": {"type": "string", "description": "匹配文本，同上层 old_text。"},
+                        "content": {
+                            "type": "string",
+                            "description": ("Required for 'add' and 'patch'. For 'add', the new entry. For 'patch', "
+                                            "the text that replaces old_text; the rest of the entry is kept."),
+                        },
+                        "old_text": {
+                            "type": "string",
+                            "description": ("REQUIRED for 'patch' and 'remove': text from one entry. 'patch' replaces "
+                                            "exactly this span (it must occur once in the entry); 'remove' deletes the "
+                                            "whole entry. Omit for 'add'."),
+                        },
                     },
                     "required": ["action"],
                     "additionalProperties": False,
                 },
             },
         },
-        "required": ["target"],
+        "required": ["target", "operations"],
     },
 }
 
 
 # Schema text when only one built-in store is enabled: (target description, TARGETS replacement).
 _SINGLE_TARGET_TEXT = {
-    ("memory",): ("已启用的内置存储：memory，用于个人笔记。",
-                  "仅启用 memory，保存环境、约定、工具特点及经验。"),
-    ("user",): ("已启用的内置存储：user，用于用户资料。",
-                "仅启用 user，保存用户身份、偏好和表达风格。")}
+    ("memory",): ("The enabled built-in store: 'memory' for personal notes.",
+                  "TARGET: only 'memory' is enabled for personal notes (environment, conventions, "
+                  "tool quirks, lessons)."),
+    ("user",): ("The enabled built-in store: 'user' for user profile.",
+                "TARGET: only 'user' is enabled for user profile facts (name, role, preferences, style).")}
 
 
 def _build_memory_schema_overrides() -> dict[str, Any]:
@@ -442,7 +458,8 @@ def _build_memory_schema_overrides() -> dict[str, Any]:
     if narrowed := _SINGLE_TARGET_TEXT.get(tuple(targets)):
         target_schema["description"], replacement = narrowed
         description = description.replace(
-            "user 保存用户身份、偏好和表达风格；memory 保存环境、约定、工具特点及经验。", replacement)
+            "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
+            "notes (environment, conventions, tool quirks, lessons).", replacement)
     return {"description": description, "parameters": parameters}
 
 
@@ -457,4 +474,6 @@ registry.register(
         **{k: args.get(k) for k in ("content", "old_text", "new_text", "operations")}),
     check_fn=check_memory_requirements,
     emoji="🧠",
+    # Flat single-op shape from old transcripts; memory_tool words its own missing-field errors.
+    compat_args=("action", "content", "old_text", "new_text"), self_checked_args=("target", "operations"),
     dynamic_schema_overrides=_build_memory_schema_overrides)

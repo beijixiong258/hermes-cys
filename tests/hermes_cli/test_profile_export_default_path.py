@@ -131,22 +131,6 @@ def test_cli_export_default_does_not_write_into_the_current_checkout(
     assert str(exported[0]) in capsys.readouterr().out
 
 
-
-
-@pytest.mark.asyncio
-async def test_profile_export_api_uses_the_shared_managed_destination(tmp_path, monkeypatch, profiles):
-    """Removing /export must not remove the explicit dashboard profile export API."""
-    from hermes_cli.web_models import ProfileExport
-    router_mod = importlib.import_module("hermes_cli.web_routers.profiles")
-    managed = tmp_path / "profile-exports" / "default-20260823-120000.tar.gz"
-    monkeypatch.setattr(profiles, "get_profile_export_path", lambda name: managed)
-    monkeypatch.setattr(profiles, "export_profile", lambda name, output, extra_files=None: output)
-
-    result = await router_mod.export_profile_endpoint("default", ProfileExport())
-
-    assert result == {"ok": True, "archive": str(managed)}
-
-
 def test_cwd_in_unrelated_checkout_does_not_prove_safety(
     tmp_path, monkeypatch, profiles
 ):

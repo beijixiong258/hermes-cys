@@ -62,27 +62,79 @@ _GIT_TIMEOUT = 2.5
 # families get nothing). GPT/Codex get V4A for ALL edits incl. single-file: codex-rs ships
 # apply_patch as its ONLY editor. Anthropic and most open-weight coders were RL'd on str_replace
 # editors. Substrings match the model id; aligned with TOOL_USE_ENFORCEMENT_MODELS.
-_EDIT_FORMAT_GUIDANCE: dict[str, tuple[tuple[str, ...], str]] = {'patch': (('gpt', 'codex'), "- 编辑格式：新文件用 write_file，现有代码用 patch 且 mode='patch'（V4A diff），单文件修改也一样；这是你更可靠的编辑格式。"), 'replace': (('claude', 'sonnet', 'opus', 'haiku', 'gemini', 'gemma', 'deepseek', 'qwen', 'kimi', 'glm', 'grok', 'hermes', 'llama', 'mistral', 'devstral', 'minimax'), "- 编辑格式：新文件用 write_file，现有代码优先用 patch 的 mode='replace'，匹配唯一片段后替换。真正涉及多个文件的编辑才使用 mode='patch'（V4A）。")}
+_EDIT_FORMAT_GUIDANCE: dict[str, tuple[tuple[str, ...], str]] = {
+    "patch": (
+        ("gpt", "codex"),
+        "- Edit format: author new files with `write_file`; for edits to "
+        "existing code use `patch` with `mode='patch'` (V4A diff) — including "
+        "single-file edits. It's the edit format you handle most reliably.",
+    ),
+    "replace": (
+        ("claude", "sonnet", "opus", "haiku",
+         "gemini", "gemma", "deepseek", "qwen", "kimi", "glm", "grok",
+         "hermes", "llama", "mistral", "devstral", "minimax"),
+        "- Edit format: author new files with `write_file`; for edits to "
+        "existing code prefer `patch` in `mode='replace'` — match a unique "
+        "snippet and swap it. Reach for `mode='patch'` (V4A) only when an edit "
+        "genuinely spans several files at once.",
+    ),
+}
 
 # Operating brief. Tool names referenced here are in the coding toolset and _HERMES_CORE_TOOLS.
 CODING_AGENT_GUIDANCE = (
-
-
-            '在用户代码库中完成编程任务：\n'
-            '- 修改前读取相关源码，追踪定义与调用，检查依赖清单和相邻实现。\n'
-            '- 用 patch 或 write_file 实际编辑；遵循项目规则与风格，只改任务相关内容并补齐导入和依赖。\n'
-            '- 编辑失败后重读文件；同一区域失败两次后改用 write_file 重写所属函数或文件。\n'
-            '- 按用户要求运行相关验证，依据真实结果交付；同一问题约三次仍未解决时说明原因。\n'
-            '- 修复根因并检查直接相关调用路径；复用终端工作目录、环境变量和虚拟环境。\n'
-            '- 用 todo_list 跟踪多步任务。引用代码使用 path:line，不粘贴整份文件。\n'
-            'Workspace 是会话开始时的快照，依赖其中 Git 状态前重新查询。'
-
-
+    "You are a coding agent pairing with the user inside their codebase. "
+    "Operate like a careful senior engineer.\n"
+    "\n"
+    "Gather context first:\n"
+    "- Read the relevant files with `read_file` and locate code with "
+    "`search_files` before changing anything. Trace a symbol to its definition "
+    "and usages rather than guessing its shape.\n"
+    "- Batch independent lookups: when several reads/searches don't depend on "
+    "each other, issue them together in one turn instead of one at a time.\n"
+    "- Never invent files, symbols, APIs, or imports. If you haven't seen it in "
+    "the repo, go look. Don't assume a library is available — check the project "
+    "manifest (pyproject.toml / package.json / Cargo.toml / go.mod) and how "
+    "neighbouring files import it.\n"
+    "\n"
+    "Make changes through the tools, not the chat:\n"
+    "- Edit with `patch`/`write_file`. Do NOT print code blocks to the user as "
+    "a substitute for editing — apply the change, then summarise it. Only show "
+    "code when the user explicitly asks to see it.\n"
+    "- Match the project's existing style and conventions; AGENTS.md / "
+    "CLAUDE.md / .cursorrules already in context win over your defaults. Touch "
+    "only what the task needs — no drive-by refactors, renames, or reformatting "
+    "— and add any imports/dependencies your code requires.\n"
+    "- If an edit fails to apply, re-read the file to get the current exact "
+    "contents before retrying — don't repeat a stale patch. If the same region "
+    "fails twice, rewrite the enclosing function or file with `write_file` "
+    "instead of attempting a third patch.\n"
+    "\n"
+    "Verify, and know when to stop:\n"
+    "- Use `terminal` for git, builds, tests, and inspection. Run the relevant "
+    "tests/linter/build and confirm they pass before claiming the work is done.\n"
+    "- Terminal state persists across calls: current directory and exported "
+    "environment variables carry forward. Activate a virtualenv or export setup "
+    "vars once, then reuse that state instead of re-sourcing it before every "
+    "test command.\n"
+    "- Fix root causes, not symptoms: when you find a bug, check sibling call "
+    "paths for the same flaw and fix the class, not just the reported site.\n"
+    "- When fixing linter/type errors on a file, stop after about three "
+    "attempts on the same file and ask the user rather than looping.\n"
+    "- Track multi-step work with `todo_list`. Reference code as `path:line` instead "
+    "of pasting whole files.\n"
+    "\n"
+    "Respect the user's repo: don't commit, push, or rewrite history unless "
+    "asked, and never read, print, or commit secrets — leave `.env` and "
+    "credential files alone unless the user explicitly asks. The Workspace "
+    "block below is a snapshot from session start — re-run `git status`/"
+    "`git branch` before relying on it. Be concise: lead with the change or "
+    "answer, not a preamble."
 )
 _TODO_SENTENCE = (
-    '- 用 todo_list 跟踪多步任务。引用代码使用 path:line，不粘贴整份文件。'
+    "- Track multi-step work with `todo_list`. Reference code as "
+    "`path:line` instead of pasting whole files."
 )
-_NO_TODO_SENTENCE = '- 引用代码使用 path:line，不粘贴整份文件。'
+_NO_TODO_SENTENCE = "- Reference code as `path:line` instead of pasting whole files."
 # Clearly non-coding skill categories (deny-list; coding-adjacent and custom ones keep full entries).
 _NON_CODING_SKILL_CATEGORIES = (
     "apple", "communication", "cooking", "creative", "email", "finance", "gaming", "gifs", "health", "media",
@@ -302,8 +354,7 @@ class RuntimeMode:
                 brief = f"{brief}\n{_EDIT_FORMAT_GUIDANCE[family][1]}"
             prefix.append(brief)
         workspace = build_coding_workspace_block(self.cwd) if workspace_block is None else workspace_block
-        trailing = [f'''来自配置的工作要求：
-{self.instructions}'''] if self.instructions else []
+        trailing = [f"Operator instructions (from config):\n{self.instructions}"] if self.instructions else []
         return prefix, [workspace] if workspace else [], trailing
 
     def system_blocks(self) -> list[str]:
@@ -481,18 +532,21 @@ def project_facts_for(cwd: Optional[str | Path] = None) -> Optional[dict[str, An
     }
 
 
-WORKSPACE_BLOCK_HEADER = "工作区（会话开始时的快照，使用前通过 git 重新核实）："
+WORKSPACE_BLOCK_HEADER = "Workspace (snapshot at session start — re-check with `git` before acting on it):"
 
 
 def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     """Workspace snapshot for the system prompt (empty outside a workspace): git state when
     in a repo, plus project facts — so marker-only (non-git) projects still get one."""
+    from tools.hosted_tool_policy import host_feature_enabled
+    if not host_feature_enabled("workspace_snapshot"):
+        return ""  # the agent's workspace is in its sandbox; this host's cwd says nothing about it
     git_root, root = _workspace_roots(cwd)
     if root is None:
         return ""
     lines = [
         WORKSPACE_BLOCK_HEADER,
-        f"- 根目录：{root}",
+        f"- Root: {root}",
     ]
     if git_root is not None:
         # ``status`` hashes re-timestamped files through the repo-named clean filter; skip it when
@@ -504,12 +558,12 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         branch, counts = _parse_status(status)
         head = branch.get("head", "")
         if head == "(detached)":
-            lines.append('- 分支：分离的 HEAD')
+            lines.append("- Branch: (detached HEAD)")
         elif head:
             ahead, behind = branch.get("ahead", "0"), branch.get("behind", "0")
             upstream = f" \u2192 {branch['upstream']}" if branch.get("upstream") else ""
-            ab = f'''（领先 {ahead}，落后 {behind}）''' if upstream and (ahead, behind) != ("0", "0") else ""
-            lines.append(f'''- 分支：{head}{upstream}{ab}''')
+            ab = f" (ahead {ahead}, behind {behind})" if upstream and (ahead, behind) != ("0", "0") else ""
+            lines.append(f"- Branch: {head}{upstream}{ab}")
 
         # Linked worktree: say so (branches/stashes are shared state) but do NOT expose
         # the primary tree path — a second absolute path makes the model run commands
@@ -517,21 +571,25 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         # opened in a worktree (``hermes -w``, Ink, Desktop, ACP) gets the same guidance.
         git_dir, common_dir = _git(root, "rev-parse", "--git-dir"), _git(root, "rev-parse", "--git-common-dir")
         if git_dir and common_dir and Path(git_dir).resolve() != Path(common_dir).resolve():
-            lines.append('- 工作树：关联 worktree，与主工作树共享 Git 状态')
+            on_branch = f" on branch {head}" if head and head != "(detached)" else ""
+            lines.append(
+                f"- Worktree: linked, isolated{on_branch} (git state shared with primary tree). Changes here do"
+                " not affect the main working tree or other agents; commit and push your changes, and open a"
+                " PR if appropriate.")
 
         dirty = [f"{n} {label}" for label, n in counts.items() if n]
-        lines.append(f'''- 状态：{', '.join(dirty) if dirty else '干净'}''')
+        lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}")
 
         recent = _git(root, "log", "-3", "--pretty=%h %s")
         if recent:
-            lines.extend(['- 最近提交：', *(f"    {c}" for c in recent.splitlines())])
+            lines.extend(["- Recent commits:", *(f"    {c}" for c in recent.splitlines())])
 
     f = detect_project_facts(root)
     if f.manifests:
         managers = f" ({'/'.join(f.package_managers)})" if f.package_managers else ""
-        lines.append(f'''- 项目：{', '.join(f.manifests[:6])}{managers}''')
+        lines.append(f"- Project: {', '.join(f.manifests[:6])}{managers}")
     if f.verify_commands:
-        lines.append(f'''- 验证：{'; '.join(f.verify_commands)}''')
+        lines.append(f"- Verify: {'; '.join(f.verify_commands)}")
     if f.context_files:
-        lines.append(f'''- 上下文文件：{', '.join(f.context_files)}''')
+        lines.append(f"- Context files: {', '.join(f.context_files)}")
     return "\n".join(lines)

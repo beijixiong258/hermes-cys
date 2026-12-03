@@ -14,7 +14,6 @@ from tools.registry import (
     discover_builtin_tools,
     tool_error,
 )
-from hermes_surface_policy import DISABLED_TOOL_MODULES
 
 
 def _dummy_handler(args, **kwargs):
@@ -338,19 +337,7 @@ class TestCheckFnExceptionHandling:
 
 
 class TestBuiltinDiscovery:
-    def test_disabled_capability_modules_are_not_imported(self, tmp_path):
-        tools_dir = tmp_path / "tools"
-        tools_dir.mkdir()
-        source = "from tools.registry import registry\nregistry.register(name='fixture', toolset='x', schema={}, handler=lambda *_a, **_k: '{}')\n"
-        for module_name in DISABLED_TOOL_MODULES:
-            (tools_dir / (module_name.removeprefix("tools.") + ".py")).write_text(source, encoding="utf-8")
-        (tools_dir / "retained.py").write_text(source, encoding="utf-8")
 
-        with patch("tools.registry.importlib.import_module") as mock_import:
-            imported = discover_builtin_tools(tools_dir)
-
-        assert imported == ["tools.retained"]
-        mock_import.assert_called_once_with("tools.retained")
 
     def test_skips_mcp_tool_even_if_it_registers(self, tmp_path):
         tools_dir = tmp_path / "tools"
@@ -447,13 +434,13 @@ class TestThreadSafety:
             check_fn=lambda: False,
         )
 
-        entries, toolset_checks = reg._snapshot_state()
+        entries = reg._snapshot_entries()
 
         def snapshot_then_mutate():
             reg.deregister("alpha")
-            return entries, toolset_checks
+            return entries
 
-        monkeypatch.setattr(reg, "_snapshot_state", snapshot_then_mutate)
+        monkeypatch.setattr(reg, "_snapshot_entries", snapshot_then_mutate)
 
         toolsets = reg.get_available_toolsets()
         assert toolsets["gated"]["available"] is False
@@ -627,6 +614,20 @@ class TestToolsetAvailabilityAggregation:
 
         assert "terminal" not in available
         assert any(item["name"] == "terminal" for item in unavailable)
+
+    def test_toolset_requirements_drop_check_of_deregistered_tool(self):
+        """A toolset's requirements name only checks of tools still registered in it."""
+        reg = ToolRegistry()
+        reg.register(name="gated", toolset="mixed", schema=_make_schema("gated"),
+                     handler=_dummy_handler, check_fn=lambda: False)
+        reg.register(name="plain", toolset="mixed", schema=_make_schema("plain"),
+                     handler=_dummy_handler)
+
+        reg.deregister("gated")
+
+        requirements = reg.get_toolset_requirements()["mixed"]
+        assert requirements["tools"] == ["plain"]
+        assert requirements["check_fn"] is None
 
 
 class TestDeregisterAuthorization:

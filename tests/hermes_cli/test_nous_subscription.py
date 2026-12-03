@@ -234,7 +234,7 @@ def test_prompt_enable_tool_gateway_pool_offers_covered_tools_only(monkeypatch):
     monkeypatch.setattr(
         ns,
         "_get_gateway_direct_credentials",
-        lambda: {"web": False, "image_gen": False, "video_gen": False, "tts": False, "browser": False},
+        lambda: {"web": False, "image_gen": False, "tts": False, "browser": False},
     )
     captured = _capture_checklist(monkeypatch, selected_idx=[])
 
@@ -256,7 +256,7 @@ def test_get_gateway_eligible_tools_treats_explicit_backend_as_configured(monkey
     monkeypatch.setattr(
         ns,
         "_get_gateway_direct_credentials",
-        lambda: {"web": False, "image_gen": False, "video_gen": False, "tts": False, "browser": False},
+        lambda: {"web": False, "image_gen": False, "tts": False, "browser": False},
     )
 
     config = {"model": {"provider": "nous"}, "web": {"backend": "searxng"}}
@@ -280,7 +280,7 @@ def test_get_gateway_eligible_tools_treats_browser_use_selection_as_explicit(mon
     monkeypatch.setattr(
         ns,
         "_get_gateway_direct_credentials",
-        lambda: {"web": False, "image_gen": False, "video_gen": False, "tts": False, "browser": True},
+        lambda: {"web": False, "image_gen": False, "tts": False, "browser": True},
     )
 
     config = {"model": {"provider": "nous"}, "browser": {"cloud_provider": "browser-use"}}
@@ -312,7 +312,7 @@ def test_prompt_enable_tool_gateway_never_offers_explicit_backend(monkeypatch):
     monkeypatch.setattr(
         ns,
         "_get_gateway_direct_credentials",
-        lambda: {"web": False, "image_gen": False, "video_gen": False, "tts": False, "browser": False},
+        lambda: {"web": False, "image_gen": False, "tts": False, "browser": False},
     )
     captured = _capture_checklist(monkeypatch, selected_idx=[])
 
@@ -351,7 +351,7 @@ def test_prompt_enable_tool_gateway_persists_decline(monkeypatch):
     monkeypatch.setattr(
         ns,
         "_get_gateway_direct_credentials",
-        lambda: {"web": False, "image_gen": False, "video_gen": False, "tts": False, "stt": False, "browser": False},
+        lambda: {"web": False, "image_gen": False, "tts": False, "stt": False, "browser": False},
     )
     saved = []
     captured = _capture_checklist(monkeypatch, selected_idx=[])
@@ -384,7 +384,7 @@ def test_prompt_enable_tool_gateway_choosing_declined_tool_clears_decline(monkey
     monkeypatch.setattr(
         ns,
         "_get_gateway_direct_credentials",
-        lambda: {"web": False, "image_gen": False, "video_gen": False, "tts": False, "stt": False, "browser": False},
+        lambda: {"web": False, "image_gen": False, "tts": False, "stt": False, "browser": False},
     )
     captured = _capture_checklist(monkeypatch, selected_idx=[0])
 
@@ -402,27 +402,6 @@ def test_prompt_enable_tool_gateway_choosing_declined_tool_clears_decline(monkey
             break
     assert chosen_key is not None
     assert chosen_key not in config["tool_gateway_declined_tools"]
-
-
-def test_apply_nous_managed_defaults_writes_video_gen_config(monkeypatch):
-    """apply_nous_managed_defaults must store the managed 'nous' selection
-    when a Nous subscriber selects video_gen without a direct FAL_KEY."""
-    monkeypatch.setattr(tool_backend_helpers, "managed_nous_tools_enabled", lambda **kw: True)
-    monkeypatch.delenv("FAL_KEY", raising=False)
-    monkeypatch.setattr(ns, "fal_key_is_configured", lambda: False)
-    monkeypatch.setattr(
-        ns, "get_nous_portal_account_info",
-        lambda **kw: _account(logged_in=True, paid=True),
-    )
-
-    config = {"model": {"provider": "nous"}}
-    changed = ns.apply_nous_managed_defaults(
-        config, enabled_toolsets=["video_gen"],
-    )
-
-    assert "video_gen" in changed
-    assert config["video_gen"]["provider"] == "nous"
-    assert "use_gateway" not in config["video_gen"]
 
 
 def _defaults_for(monkeypatch, account, config):

@@ -67,12 +67,10 @@ class TestCLIPersonalityNone:
 
     def test_builtin_personality_works_without_config_entry(self):
         # Built-ins come from hermes_cli.personality, not from config.
-        from hermes_cli.personality import BUILTIN_PERSONALITIES
         cli = self._make_cli(personalities={})
         with patch("hermes_cli.personality.persist_personality", return_value=True):
             cli._handle_personality_command("/personality kawaii")
-        assert cli.system_prompt == BUILTIN_PERSONALITIES["kawaii"]
-        assert "可爱" in cli.system_prompt
+        assert "kawaii" in cli.system_prompt.lower()
 
 # ── Gateway tests ──────────────────────────────────────────────────────────
 

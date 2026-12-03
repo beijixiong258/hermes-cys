@@ -12,12 +12,10 @@ exactly ONE provider string per category — ``image_gen.provider: nous`` for
 the managed "Nous Subscription" row, ``image_gen.provider: fal`` for the
 BYOK FAL row — and any legacy ``use_gateway`` key is popped so the
 read-time shim (use_gateway: true ⇒ nous) cannot override the fresh pick.
-The video twin (``_select_plugin_video_gen_provider``) shares the contract.
 """
 
 from hermes_cli.tools_config import (
     _select_plugin_image_gen_provider,
-    _select_plugin_video_gen_provider,
     _write_provider_config,
 )
 
@@ -27,8 +25,7 @@ def _quiet(monkeypatch):
 
     monkeypatch.setattr(tc, "_print_success", lambda *a, **k: None)
     monkeypatch.setattr(tc, "_print_info", lambda *a, **k: None, raising=False)
-    monkeypatch.setattr(tc, "_configure_imagegen_model_for_plugin", lambda *a, **k: None)
-    monkeypatch.setattr(tc, "_configure_videogen_model_for_plugin", lambda *a, **k: None)
+    monkeypatch.setattr(tc, "_configure_gen_model_for_plugin", lambda *a, **k: None)
 
 
 def test_image_gen_selector_preserves_managed_selection(monkeypatch):
@@ -58,23 +55,6 @@ def test_image_gen_selector_direct_key_pick_writes_vendor(monkeypatch):
     _select_plugin_image_gen_provider("fal", config)
     assert config["image_gen"]["provider"] == "fal"
     assert "use_gateway" not in config["image_gen"]
-
-
-def test_image_and_video_selectors_share_the_selection_contract(monkeypatch):
-    """The two selectors are twins: same kwarg, same persistence behavior."""
-    _quiet(monkeypatch)
-
-    for use_gateway, expected in ((True, "nous"), (False, "fal")):
-        config = {
-            "image_gen": {"use_gateway": not use_gateway},
-            "video_gen": {"use_gateway": not use_gateway},
-        }
-        _select_plugin_image_gen_provider("fal", config, use_gateway=use_gateway)
-        _select_plugin_video_gen_provider("fal", config, use_gateway=use_gateway)
-        assert config["image_gen"]["provider"] == expected
-        assert config["video_gen"]["provider"] == expected
-        assert "use_gateway" not in config["image_gen"]
-        assert "use_gateway" not in config["video_gen"]
 
 
 def _quiet_reconfigure(monkeypatch):

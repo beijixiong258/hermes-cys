@@ -17,7 +17,10 @@ from typing import Any, Dict, Optional, Tuple
 from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
 from prompt_toolkit.completion import Completer, Completion
 
+from agent.i18n import t
 from hermes_cli.commands import COMMANDS, SUBCOMMANDS
+
+_EXIT_DELETE = "/exit --delete"
 
 # (config-file signature, personalities) memo for /personality completion.
 _personalities_memo: Optional[
@@ -31,13 +34,12 @@ def _personalities_from_cli_config() -> dict[str, Any]:
     Falls back to a fresh load when the file cannot be stat'ed."""
     global _personalities_memo
     from cli import load_cli_config
-    from utils import file_signature
     from hermes_cli.personality import available_personalities
     try:
         from hermes_cli.config import get_config_path
+        from hermes_cli.config_backend import config_cache_version
         cfg_path = get_config_path()
-        st = cfg_path.stat()
-        sig = (str(cfg_path), *file_signature(st))
+        sig = (str(cfg_path), *config_cache_version(cfg_path))
     except Exception:
         sig = (None, None, None, None, None)
     if _personalities_memo is None or _personalities_memo[0] != sig:
@@ -263,9 +265,6 @@ class SlashCommandCompleter(Completer):
     # Bare-run picker commands get no trailing space: "/model " would block the picker.
     _PICKER_COMMANDS = frozenset({"model", "skin", "personality"})
 
-    # Completion-only shortcuts: keep argument variants out of the command registry.
-    _COMMAND_SHORTCUTS = {"/exit": (("--delete", "退出并删除当前会话记录"),)}
-
     # Module-level helpers exposed as staticmethods for existing callers/tests.
     _extract_path_word = staticmethod(_extract_path_word)
     _path_completions = staticmethod(_path_completions)
@@ -435,6 +434,11 @@ class SlashCommandCompleter(Completer):
             # Completing arguments: base command already typed.
             sub_text = parts[1] if len(parts) > 1 else ""
             first_arg = " " not in sub_text
+            if base_cmd == "/exit" and self._command_allowed(base_cmd):
+                flag = "--delete"
+                if flag.startswith(sub_text.lower()) and flag != sub_text.lower():
+                    yield _completion(flag, sub_text, _EXIT_DELETE, t("cli.exit.delete_shortcut"))
+                return
             # Stacked slash-skill chain (see split_stacked_skill_commands in agent/skill_commands).
             if self._is_skill_command(base_cmd):
                 yield from self._stacked_skill_completions(text)
@@ -445,8 +449,6 @@ class SlashCommandCompleter(Completer):
             elif first_arg and base_cmd in SUBCOMMANDS and self._command_allowed(base_cmd):
                 yield from _prefix_completions(
                     ((s, None) for s in SUBCOMMANDS[base_cmd]), sub_text)
-            elif first_arg and base_cmd in self._COMMAND_SHORTCUTS and self._command_allowed(base_cmd):
-                yield from _prefix_completions(self._COMMAND_SHORTCUTS[base_cmd], sub_text)
             return
         word = text[1:]
 
@@ -456,8 +458,8 @@ class SlashCommandCompleter(Completer):
         for cmd, desc in COMMANDS.items():
             if self._command_allowed(cmd) and cmd[1:].startswith(word):
                 yield _cmd_completion(cmd[1:], desc)
-                for arg, meta in self._COMMAND_SHORTCUTS.get(cmd, ()):
-                    yield _cmd_completion(f"{cmd[1:]} {arg}", meta)
+                if cmd == "/exit":
+                    yield _cmd_completion(_EXIT_DELETE[1:], t("cli.exit.delete_shortcut"))
         for cmd, info in self._call_provider(self._skill_bundles_provider).items():
             if cmd[1:].startswith(word):
                 skill_count = len(info.get("skills", []))

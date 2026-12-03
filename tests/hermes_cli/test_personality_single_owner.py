@@ -108,8 +108,8 @@ def test_render_dict_personality():
         {"system_prompt": "You are X.", "tone": "warm", "style": "brief"}
     )
     assert "You are X." in rendered
-    assert "语气：warm" in rendered
-    assert "风格：brief" in rendered
+    assert "Tone: warm" in rendered
+    assert "Style: brief" in rendered
 
 
 def test_prompt_text_normalizes_none_str_list():

@@ -55,6 +55,20 @@ def test_valid_platform_toolsets_no_runtime_warning(caplog):
     assert not any("#38798" in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.parametrize("platform", ["teams", "google_chat", "homeassistant"])
+def test_unloaded_plugin_platform_toolset_no_runtime_warning(caplog, platform):
+    """Bundled and catalog plugin-platform entries are valid before plugin loading."""
+    import hermes_cli.tools_config as _tc
+
+    _tc._warned_invalid_platform_toolsets.discard(platform)
+    config = {"platform_toolsets": {platform: [f"hermes-{platform}"]}}
+
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.tools_config"):
+        _get_platform_tools(config, platform)
+
+    assert not any("#38798" in r.getMessage() for r in caplog.records)
+
+
 def test_partially_valid_platform_toolsets_no_runtime_warning(caplog):
     """When at least one configured toolset is valid, tools still resolve, so
     the runtime zero-tools warning must not fire (the migration-time check still
@@ -79,6 +93,34 @@ def test_null_platform_toolsets_fall_back_to_platform_default():
     assert enabled == default_enabled
 
 
+def test_explicit_empty_platform_toolsets_merge_no_mcp_servers():
+    """An explicitly saved empty list means zero toolsets and no MCP merge."""
+    config = {
+        "mcp_servers": {"claudius": {"url": "http://x"}, "evil": {"url": "http://y"}},
+        "platform_toolsets": {"cli": []},
+    }
+
+    assert _get_platform_tools(config, "cli") == set()
+
+    config["platform_toolsets"]["cli"] = ["no_mcp"]
+    assert _get_platform_tools(config, "cli") == set()
+
+
+def test_explicit_empty_gateway_platform_toolsets_keep_mcp_controls():
+    """Only the explicit empty list is zero: an absent key still gets every enabled server, a named
+    server still narrows to itself, and a non-empty list still inherits the enabled servers."""
+    servers = {"alpha": {"url": "http://x"}, "beta": {"url": "http://y"}}
+
+    assert _get_platform_tools({"mcp_servers": servers, "platform_toolsets": {"email": []}}, "email") == set()
+    assert {"alpha", "beta"} <= _get_platform_tools({"mcp_servers": servers}, "email")
+    assert _get_platform_tools(
+        {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal", "alpha"]}}, "email",
+    ) == {"terminal", "alpha"}
+    assert _get_platform_tools(
+        {"mcp_servers": servers, "platform_toolsets": {"email": ["terminal"]}}, "email",
+    ) == {"terminal", "alpha", "beta"}
+
+
 def test_scalar_platform_toolsets_fall_back_to_platform_default():
     """A non-list platform value is ignored by the resolver."""
     config = {"platform_toolsets": {"cli": "bogus"}}
@@ -94,16 +136,15 @@ def test_scalar_platform_toolsets_fall_back_to_platform_default():
 def test_enable_on_string_platform_toolsets_keeps_listed_entries():
     """#115866: `hermes tools enable` must operate on the selection a list-literal
     string encodes — not re-baseline it on the platform default, which silently
-    dropped the user's default-off entries (video, video_gen) on write."""
-    config = {"platform_toolsets": {"telegram": '["browser", "terminal", "video", "video_gen"]'}}
+    dropped the user's default-off entries (video) on write."""
+    config = {"platform_toolsets": {"telegram": '["browser", "terminal", "video"]'}}
 
     with patch("hermes_cli.tools_config.save_config"):
         _apply_toolset_change(config, "telegram", ["computer_use"], "enable")
 
     saved = config["platform_toolsets"]["telegram"]
     assert isinstance(saved, list)
-    assert {"browser", "terminal", "computer_use"} <= set(saved)
-    assert not {"video", "video_gen"} & set(saved)
+    assert {"browser", "terminal", "video", "computer_use"} <= set(saved)
 
 
 def test_malformed_list_string_platform_toolsets_warns_then_falls_back(caplog):
@@ -122,30 +163,11 @@ def test_malformed_list_string_platform_toolsets_warns_then_falls_back(caplog):
     assert [r for r in caplog.records if "platform_toolsets.cli" in r.getMessage()
             and "expected a YAML list" in r.getMessage()]
 
-def test_get_platform_tools_homeassistant_toolset_remains_disabled_even_when_hass_token_set(monkeypatch):
-    """The customized build keeps Home Assistant outside the tool surface."""
-    monkeypatch.setenv("HASS_TOKEN", "fake-test-token")
-
-    cron_enabled = _get_platform_tools({}, "cron")
-    assert "homeassistant" not in cron_enabled
-    assert "moa" not in cron_enabled
-
-    cli_enabled = _get_platform_tools({}, "cli")
-    assert "homeassistant" not in cli_enabled
 
 
-def test_get_platform_tools_homeassistant_remains_disabled_with_active_profile_token(monkeypatch):
-    from agent import secret_scope
 
-    monkeypatch.delenv("HASS_TOKEN", raising=False)
-    secret_scope.set_multiplex_active(True)
-    token = secret_scope.set_secret_scope({"HASS_TOKEN": "profile-token"})
-    try:
-        assert "homeassistant" not in _get_platform_tools({}, "cron")
-        assert "homeassistant" not in _get_platform_tools({}, "cli")
-    finally:
-        secret_scope.reset_secret_scope(token)
-        secret_scope.set_multiplex_active(False)
+
+
 
 
 # ─── #35527: platform-restricted default-off toolsets (discord/discord_admin)
@@ -268,61 +290,6 @@ def test_save_platform_tools_preserves_mcp_server_names():
 
 
 
-
-def test_first_install_nous_does_not_reactivate_removed_video_gen(monkeypatch):
-    """Even a stale checklist result must not write managed defaults for removed tools."""
-    monkeypatch.setattr("tools.tool_backend_helpers.managed_nous_tools_enabled", lambda: True)
-    monkeypatch.setattr("hermes_cli.nous_subscription._local_browser_runnable", lambda config: False)
-    config = {
-        "model": {"provider": "nous"},
-        "platform_toolsets": {"cli": []},
-    }
-    for env_var in (
-        "VOICE_TOOLS_OPENAI_KEY",
-        "OPENAI_API_KEY",
-        "ELEVENLABS_API_KEY",
-        "FIRECRAWL_API_KEY",
-        "FIRECRAWL_API_URL",
-        "KEENABLE_API_KEY",
-        "TAVILY_API_KEY",
-        "PARALLEL_API_KEY",
-        "BROWSERBASE_API_KEY",
-        "BROWSERBASE_PROJECT_ID",
-        "BROWSER_USE_API_KEY",
-        "FAL_KEY",
-    ):
-        monkeypatch.delenv(env_var, raising=False)
-
-    monkeypatch.setattr(
-        "hermes_cli.tools_config._prompt_toolset_checklist",
-        lambda *args, **kwargs: {"video_gen"},
-    )
-    monkeypatch.setattr("hermes_cli.tools_config.save_config", lambda config: None)
-    monkeypatch.setattr(
-        "hermes_cli.tools_config._get_enabled_platforms",
-        lambda: ["cli"],
-    )
-    monkeypatch.setattr(
-        "hermes_cli.nous_subscription.get_nous_portal_account_info",
-        lambda *args, **kwargs: NousPortalAccountInfo(
-            logged_in=True,
-            source="jwt",
-            fresh=False,
-            paid_service_access=True,
-        ),
-    )
-
-    configured = []
-    monkeypatch.setattr(
-        "hermes_cli.tools_config._configure_toolset",
-        lambda ts_key, config: configured.append(ts_key),
-    )
-
-    tools_command(first_install=True, config=config)
-
-    assert "video_gen" not in config
-    assert "video_gen" not in config["platform_toolsets"]["cli"]
-    assert "video_gen" not in configured
 
 # ── Platform / toolset consistency ────────────────────────────────────────────
 
@@ -487,10 +454,14 @@ class TestImagegenBackendRegistry:
 
 
     def test_image_gen_providers_tagged_with_registered_backend(self):
-        """Preserved backend helpers must not put image generation back into setup."""
+        """Every hardcoded image_gen row must name a backend in IMAGEGEN_BACKENDS
+        so _configure_provider can fire that backend's model picker."""
         from hermes_cli.tools_config import IMAGEGEN_BACKENDS, TOOL_CATEGORIES
-        assert IMAGEGEN_BACKENDS
-        assert "image_gen" not in TOOL_CATEGORIES
+        providers = TOOL_CATEGORIES["image_gen"]["providers"]
+        for p in providers:
+            assert p.get("imagegen_backend") in IMAGEGEN_BACKENDS, (
+                f"{p['name']} missing a registered imagegen_backend tag"
+            )
 
 
 class TestImagegenModelPicker:
@@ -548,16 +519,25 @@ class TestImagegenModelPicker:
         assert isinstance(config["image_gen"], dict)
         assert config["image_gen"]["model"] == IMAGEGEN_BACKENDS["fal"]["catalog_fn"]({})[1]
 
-    def test_removed_plugin_picker_does_not_prompt_or_mutate_model(self):
-        """A preserved helper cannot reactivate a provider omitted from discovery."""
+    def test_plugin_picker_falls_back_when_default_is_missing_from_catalog(self):
+        """A stale cross-provider model must not become an unindexable row."""
         from hermes_cli.tools_config import _configure_imagegen_model_for_plugin
 
+        catalog = {
+            "openai/gpt-5.4-image-2": {"strengths": "quality"},
+            "google/gemini-3-pro-image": {"strengths": "fallback"},
+        }
         config = {"image_gen": {"model": "gpt-image-2-medium"}}
-        with patch("hermes_cli.tools_config._prompt_choice",
-                   side_effect=AssertionError("removed provider must not open a model picker")):
+        with (
+            patch(
+                "hermes_cli.tools_config._plugin_image_gen_catalog",
+                return_value=(catalog, "also-missing"),
+            ),
+            patch("hermes_cli.tools_config._prompt_choice", return_value=0),
+        ):
             _configure_imagegen_model_for_plugin("openrouter", config)
 
-        assert config["image_gen"]["model"] == "gpt-image-2-medium"
+        assert config["image_gen"]["model"] == "openai/gpt-5.4-image-2"
 
 
 
@@ -577,18 +557,6 @@ def test_get_effective_configurable_toolsets_dedupes_bundled_plugins():
         f"duplicate toolset keys in effective list: "
         f"{[k for k in keys if keys.count(k) > 1]}"
     )
-    # Spotify is intentionally outside the customized tool surface.
-    spotify_rows = [t for t in all_ts if t[0] == "spotify"]
-    assert spotify_rows == []
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Inline Nous Portal login gate on managed-provider selection
-# ---------------------------------------------------------------------------
 
 
 
@@ -657,20 +625,13 @@ def test_visible_providers_reuses_logged_out_feature_snapshot(monkeypatch):
     )
 
     providers = _visible_providers(
-        TOOL_CATEGORIES["web"], {}, features=features
+        TOOL_CATEGORIES["image_gen"], {}, features=features
     )
 
     assert any(
-        provider.get("managed_nous_feature") == "web"
+        provider.get("managed_nous_feature") == "image_gen"
         for provider in providers
     )
-
-
-def test_video_generation_is_outside_customized_tool_surface():
-    """Official video-generation code may remain in-tree, but its setup category is hidden."""
-    assert "video_gen" not in TOOL_CATEGORIES
-
-
 
 
 # ── One managed image row ─────────────────────────────────────────────────────
@@ -681,9 +642,7 @@ def test_video_generation_is_outside_customized_tool_surface():
 
 
 def _managed_image_row() -> dict:
-    # Legacy backend helpers remain testable without re-exposing a setup category.
-    return {"name": "Nous Subscription", "managed_nous_feature": "image_gen",
-            "imagegen_backend": "nous", "requires_nous_auth": True, "env_vars": []}
+    return next(p for p in TOOL_CATEGORIES["image_gen"]["providers"] if p.get("managed_nous_feature") == "image_gen")
 
 
 def test_exactly_one_image_row_is_active_for_a_managed_selection(monkeypatch):
@@ -694,23 +653,29 @@ def test_exactly_one_image_row_is_active_for_a_managed_selection(monkeypatch):
         tools_config, "get_nous_subscription_features",
         lambda config, **kwargs: SimpleNamespace(features={"image_gen": SimpleNamespace(managed_by_nous=True)}),
     )
-    rows = [_managed_image_row()] + _plugin_image_gen_providers()
+    rows = TOOL_CATEGORIES["image_gen"]["providers"] + _plugin_image_gen_providers()
     for model in ("fal-ai/flux-2/klein/9b", "krea-2-medium", "google/gemini-3-pro-image"):
         config = {"image_gen": {"provider": "nous", "model": model}}
         active = [r["name"] for r in rows if tools_config._is_provider_active(r, config)]
         assert active == [_managed_image_row()["name"]], (model, active)
 
 
-def test_gui_model_catalog_rejects_removed_generation_toolsets():
-    from fastapi import HTTPException
-    from hermes_cli.web_routers.tools import _category_providers, _require_known_toolset
+def test_gui_model_catalog_for_the_managed_row_spans_every_managed_gateway(monkeypatch):
+    from hermes_cli import tools_config
+    from hermes_cli.web_routers.tools import _resolve_toolset_model_plugin, _toolset_model_catalog
+    from plugins.image_gen.krea import KREA_MODEL_IDS
+    from tools.image_generation_catalog import FAL_MODELS
 
-    for name in ("image_gen", "video_gen", "tts"):
-        assert _category_providers(name, {}) == []
-        with pytest.raises(HTTPException) as exc:
-            _require_known_toolset(name)
-        assert exc.value.status_code == 400
-        assert exc.value.detail == f"Unknown toolset: {name}"
+    paid = NousPortalAccountInfo(logged_in=True, source="jwt", fresh=False, paid_service_access=True)
+    monkeypatch.setattr(
+        tools_config, "get_nous_subscription_features",
+        lambda *args, **kwargs: SimpleNamespace(features={}, account_info=paid))
+    plugin = _resolve_toolset_model_plugin("image_gen", _managed_image_row())
+    catalog, default_model = _toolset_model_catalog("image_gen", plugin, {})
+
+    assert default_model in catalog and default_model in FAL_MODELS
+    assert KREA_MODEL_IDS <= set(catalog)
+    assert not any(mid.startswith("fal-ai/krea/") for mid in catalog), "Krea 2 must appear once, natively"
 
 
 def test_pool_only_account_is_offered_fal_models_only(monkeypatch):

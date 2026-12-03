@@ -10,8 +10,6 @@ import shutil
 import subprocess
 import sys
 
-from hermes_surface_policy import DISABLED_BUILTIN_PLATFORMS
-
 
 def _gw():
     from hermes_cli import gateway  # late: the facade imports this module
@@ -28,8 +26,11 @@ _PLATFORMS = [
             "   (System Console → Integrations → Bot Accounts must be enabled)",
             "2. Give it a username (e.g. hermes) and copy the bot token",
             "3. Works with any self-hosted Mattermost instance — enter your server URL",
-            "4. To find your user ID: click your avatar (top-left) → Profile",
-            "   Your user ID is displayed there — click it to copy.",
+            "4. Find your user ID (the profile dialog does not show it):",
+            "   Admins: System Console → User Management → Users → open your user.",
+            "   Anyone: while logged in, open <server>/api/v4/users/me in a browser tab.",
+            "   With the bot token: GET <server>/api/v4/users/username/<your-username>.",
+            "   Copy the \"id\" field. /users/me with the bot token returns the bot's ID.",
             "   ⚠ This is NOT your username — it's a 26-character alphanumeric ID.",
             "5. To get a channel ID: click the channel name → View Info → copy the ID",
         ],
@@ -39,7 +40,8 @@ _PLATFORMS = [
             {"name": "MATTERMOST_TOKEN", "prompt": "Bot token", "password": True,
              "help": "Paste the bot token from step 2 above."},
             {"name": "MATTERMOST_ALLOWED_USERS", "prompt": "Allowed user IDs (comma-separated)",
-             "password": False, "is_allowlist": True, "help": "Your Mattermost user ID from step 4 above."},
+             "password": False, "is_allowlist": True,
+             "help": "Your user ID from step 4 above (26 characters, not your @username)."},
             {"name": "MATTERMOST_HOME_CHANNEL",
              "prompt": "Home channel ID (for cron/notification delivery, or empty to set later with /set-home)",
              "password": False, "help": "Channel ID where Hermes delivers cron results and notifications."},
@@ -64,9 +66,7 @@ def _all_platforms() -> list[dict]:
         _gw().logger.debug("plugin discovery failed during platform enumeration: %s", e)
 
     hide_matrix = sys.platform == "win32"
-    platforms = [dict(p) for p in _gw()._PLATFORMS
-                 if p.get("key") not in DISABLED_BUILTIN_PLATFORMS
-                 and not (hide_matrix and p.get("key") == "matrix")]
+    platforms = [dict(p) for p in _gw()._PLATFORMS if not (hide_matrix and p.get("key") == "matrix")]
     by_key = {p["key"]: p for p in platforms}
 
     try:
@@ -75,8 +75,7 @@ def _all_platforms() -> list[dict]:
         return platforms
 
     for entry in platform_registry.all_entries():
-        if (entry.name in DISABLED_BUILTIN_PLATFORMS or entry.name in by_key
-                or (hide_matrix and entry.name == "matrix")):
+        if entry.name in by_key or (hide_matrix and entry.name == "matrix"):
             continue
         platforms.append({
             "key": entry.name, "label": entry.label, "emoji": entry.emoji,

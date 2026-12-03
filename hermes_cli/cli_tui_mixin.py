@@ -19,7 +19,6 @@ from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from hermes_cli.commands_completion import cli_slash_completer
 from pathlib import Path
-from prompt_toolkit.completion import Completer, ThreadedCompleter
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
@@ -40,6 +39,8 @@ from prompt_toolkit.styles import Style as PTStyle
 from prompt_toolkit.widgets import TextArea
 from typing import Optional
 
+from hermes_cli import cli_enter_burst as _enter_burst
+from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPUT_ENTER_WINDOW_S
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_panel import _Panel
 from hermes_cli.cli_tui_wrap import _prefix_wrapped_rows, _wrap_rows
@@ -47,8 +48,6 @@ from hermes_cli.cli_tui_wrap import _prefix_wrapped_rows, _wrap_rows
 # Rows below an overlay panel taken by spinner/tool-progress, status bar, input, separators and
 # prompt symbol (measured ~6 during live PTY approval prompts) — shared by every panel budget.
 _PANEL_RESERVED_BELOW = 6
-# Enter within this many seconds of the last buffer change is a pasted/dictated newline, not a submit.
-_RAPID_INPUT_ENTER_WINDOW_S = 0.05
 _TYPING_CHARS = string.digits + string.ascii_letters + "-_.:/ "
 
 # Approval-choice identifiers (protocol tokens, never translated) → catalog keys for their labels.
@@ -1022,28 +1021,22 @@ class CLITuiMixin:
         self._prompt_stash.close_panel()
         event.app.invalidate()
 
-    def _tui_slash_completion_enabled(self, document):
-        """只在普通聊天的单行斜杠命令中提供候选，不干扰密码或面板输入。"""
-        text = document.text_before_cursor
-        return text.startswith("/") and "\n" not in text and not (
-            self._clarify_state or self._approval_state or self._slash_confirm_state
-            or self._sudo_state or self._secret_state or self._connection_state
-            or self._model_picker_state or self._command_palette_state
-        )
-
     def _tui_handle_tab(self, event):
-        """Tab 仅选择斜杠命令候选，不接受历史灰字；澄清导航保留独立绑定。"""
+        """Tab: accept the open completion or start the completion menu.
+
+        After accepting a provider like 'anthropic:' the menu closes and complete_while_typing
+        doesn't fire (no keystroke); re-triggering here makes stage-2 models appear immediately.
+        """
         buf = event.current_buffer
-        if not self._tui_slash_completion_enabled(buf.document):
-            return
         if buf.complete_state:
-            if not buf.complete_state.completions:
-                return
-            if buf.complete_state.current_completion is None:
-                buf.go_to_completion(0)
             completion = buf.complete_state.current_completion
-            if completion is not None:
-                buf.apply_completion(completion)
+            if completion is None:
+                # Menu open but nothing selected — select first then grab it
+                buf.go_to_completion(0)
+                completion = buf.complete_state and buf.complete_state.current_completion
+            if completion is None:
+                return
+            buf.apply_completion(completion)
         else:
             buf.start_completion()
 
@@ -1401,10 +1394,7 @@ class CLITuiMixin:
         redirect / interrupt queue / next-turn queue); idle → ``_pending_input``. Slash and bang
         commands always take the local-dispatch path (never steer/interrupt text to the model).
         """
-        from cli import (
-            _apply_backslash_line_continuation,
-            _is_backslash_line_continuation,
-            _looks_like_slash_command)
+        from cli import _apply_backslash_line_continuation, _is_backslash_line_continuation
         if self._tui_enter_overlay(event):
             return
         buf = event.app.current_buffer
@@ -1420,14 +1410,15 @@ class CLITuiMixin:
             buf.cursor_position = len(continued)
             event.app.invalidate()
             return
-        # Paste without bracketed-paste (tmux strips it) and IME/voice dictation deliver each
-        # newline as its own Enter key event; the buffer collapse in _tui_on_text_changed only
-        # sees whole-chunk pastes. Text still arriving (<50 ms since the last change) means this
-        # Enter is a line break inside one message, not a submit (#10994).
-        if time.monotonic() - getattr(self, "_tui_last_text_change", 0.0) < _RAPID_INPUT_ENTER_WINDOW_S:
-            buf.insert_text("\n")
-            return
-        text = raw_text.strip()
+        # Enter mid-burst: a pasted newline (#10994), or the end of a scripted `text`+Enter write.
+        from hermes_cli.cli_enter_burst import handle_burst_enter
+        if not handle_burst_enter(self, event, buf):
+            self._tui_submit_buffer(event, buf)
+
+    def _tui_submit_buffer(self, event, buf):
+        """Submit the composer: inline commands, busy routing or ``_pending_input``."""
+        from cli import _looks_like_slash_command
+        text = buf.text.strip()
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
@@ -1530,13 +1521,6 @@ class CLITuiMixin:
                 _cprint(f"  {_ACCENT}{t('cli.tui.redirected_turn', preview=preview)}{_RST}")
             else:
                 self._interrupt_queue.put(payload)
-                try:
-                    with open(_hermes_home / "interrupt_debug.log", "a", encoding="utf-8") as _f:
-                        _f.write(
-                            f"{time.strftime('%H:%M:%S')} ENTER: queued interrupt msg={str(payload)[:60]!r}, "
-                            f"agent_running={self._agent_running}\n")
-                except Exception:
-                    pass
         # First-touch onboarding: one-line tip about the /busy knob on the first busy-while-
         # running event for this install; the flag persists to config.yaml. Guarded so
         # onboarding can never break the input loop.
@@ -1730,7 +1714,7 @@ class CLITuiMixin:
         tick), or the newline count jumped by 4+ (terminals that feed characters individually
         but batch newlines; Alt+Enter adds 1 newline per event so never trips it).
         """
-        self._tui_last_text_change = time.monotonic()
+        self._tui_last_text_change = _enter_burst.note_text_change(self)
         from cli import _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         text = _strip_leaked_bracketed_paste_wrappers(buf.text)
         text, _had_mouse_reports = _strip_leaked_terminal_responses_with_meta(text)
@@ -1822,6 +1806,7 @@ class CLITuiMixin:
 
     def _tui_init_run_state(self):
         """Reset the per-run REPL state (queues, modal states, voice state, config watcher)."""
+        from hermes_cli.config_backend import config_version_or_none
         self._agent_running = False
         self._pending_input = queue.Queue()     # normal input (commands + new queries)
         self._interrupt_queue = queue.Queue()   # messages typed while the agent is running
@@ -1840,9 +1825,8 @@ class CLITuiMixin:
 
         # Config file watcher — detect mcp_servers changes and auto-reload.
         from hermes_cli.config import get_config_path as _get_config_path
-        from utils import file_signature
         _cfg_path = _get_config_path()
-        self._config_sig: tuple | None = file_signature(_cfg_path.stat()) if _cfg_path.exists() else None
+        self._config_sig: tuple | None = config_version_or_none(_cfg_path)
         self._config_mcp_servers: dict = self.config.get("mcp_servers") or {}
         self._last_config_check: float = 0.0  # monotonic time of last check
 
@@ -2066,7 +2050,7 @@ class CLITuiMixin:
         # conflict with Ctrl+R readline reverse-search). Config spellings (ctrl/control/alt/option/opt) are
         # normalized to prompt_toolkit's c-x / a-x format via
         # ``normalize_voice_record_key_for_prompt_toolkit`` so the same config value binds identically in
-        # the TUI and CLI (Copilot round-9 review on #19835). ``super``/``win``/``windows`` configs silently
+        # the TUI and CLI (review round-9 on #19835). ``super``/``win``/``windows`` configs silently
         # fall back to the default here since prompt_toolkit has no super modifier — log a warning so users
         # notice the TUI/CLI split instead of a silent mismatch (round-11).
         _raw_key: object = "ctrl+b"
@@ -2091,7 +2075,7 @@ class CLITuiMixin:
             _voice_key = "c-b"
         # Cache the UI label here — same ``_raw_key`` that drives the prompt_toolkit binding below. Every
         # status / placeholder / recording-hint render reads this cached value so display can never drift
-        # from the live keybinding even if the user edits voice.record_key mid-session (Copilot round-13 on
+        # from the live keybinding even if the user edits voice.record_key mid-session (review round-13 on
         # #19835).
         self.set_voice_record_key_cache(_raw_key)
         return pt_key_to_sequence(_voice_key)
@@ -2190,21 +2174,16 @@ class CLITuiMixin:
         return layout, PTStyle.from_dict(self._build_tui_style_dict())
 
     def _tui_build_input_area(self):
-        """Slash-only command completion with paste-collapse tracking and
+        """Multi-line prompt TextArea with slash completion, paste-collapse tracking and
         placeholder/password processors."""
         from cli import _estimate_tui_input_height
+        from prompt_toolkit.completion import ThreadedCompleter
         cli_ref = self
 
         def get_prompt():
             return cli_ref._get_tui_prompt_fragments()
 
         _completer = cli_slash_completer(self)
-
-        class _SlashOnlyCompleter(Completer):
-            def get_completions(self, document, complete_event):
-                if cli_ref._tui_slash_completion_enabled(document):
-                    yield from _completer.get_completions(document, complete_event)
-
         input_area = TextArea(
             height=Dimension(min=1, max=8, preferred=1),
             prompt=get_prompt,
@@ -2213,9 +2192,11 @@ class CLITuiMixin:
             wrap_lines=True,
             read_only=Condition(lambda: bool(cli_ref._command_blocks_input)),
             history=FileHistory(str(self._history_file)),
-            completer=ThreadedCompleter(_SlashOnlyCompleter()),
-            complete_while_typing=Condition(
-                lambda: cli_ref._tui_slash_completion_enabled(input_area.buffer.document)),
+            # The completer does blocking work (fuzzy @-file indexing shells out to rg/fd with a 2s timeout;
+            # path completion hits os.listdir/stat), so complete_while_typing inline would stall the render
+            # loop per keystroke (WSL2/slow FS). ThreadedCompleter moves it off the UI event loop.
+            completer=ThreadedCompleter(_completer),
+            complete_while_typing=True,
             auto_suggest=None,
         )
         # Keep prompt_toolkit on its simple tempfile path: buffer.tempfile = "prompt.md" takes

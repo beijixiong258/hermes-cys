@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.auxiliary_client import call_llm
-from agent.message_content import flatten_message_text
+from session_rules.turns import flatten_message_text
 from agent.message_metadata import DATA_USE
 from agent.moa_alternation import destination_key, is_role_alternation_rejection, merge_same_role_messages
 from agent.transports import get_transport
@@ -126,11 +126,10 @@ def _resolve_preset_cached(preset_name: str) -> tuple[dict[str, Any], Any]:
     (skips resolve_moa_preset's full validation of the moa block on every create())."""
     from hermes_cli.config import get_config_path, load_config
     from hermes_cli.moa_config import resolve_moa_preset
-    from utils import file_signature
-    try:
-        cfg_stamp = file_signature(get_config_path().stat())
-    except OSError:
-        cfg_stamp = None
+    from hermes_cli.config_backend import config_cache_version_or_none
+    from agent.safe_worker_policy import worker_config_snapshot
+    # A safe worker's config is its frozen snapshot: never open the profile file (uncached there).
+    cfg_stamp = None if worker_config_snapshot() is not None else config_cache_version_or_none(get_config_path())
     moa_raw = load_config().get("moa") or {}
     key = (cfg_stamp, preset_name)
     with _preset_cache_lock:
@@ -182,16 +181,36 @@ _REFERENCE_TOOL_RESULT_BUDGET = 4000
 # Reference system prompt: without this framing a reference assumes it is the acting
 # agent and refuses ("I can't access repositories") or tries to call tools.
 _REFERENCE_SYSTEM_PROMPT = (
-
-        '你是 Mixture of Agents（MoA）流程中的参考顾问，只负责分析与建议。实际执行由另一位拥有工具的协调智能体完成；你无法调用工具、运行命令、浏览网页或访问文件、仓库和 URL。\n'
-        '\n'
-        '只依据给出的会话分析，不声称自己执行过命令、下载过文件或访问过系统。例如，不说“我运行 curl 得到 404”，而说“按错误表现，该 URL 的 curl 请求可能返回 '
-        '404”；不说“我检查仓库发现……”，而说“从上下文看，检查仓库可确认……”。\n'
-        '\n'
-        '下方对话是执行智能体当前的任务状态。理解目标，分析问题，提出最佳方案、具体下一步、工具使用方式、可能遗漏的事项和问题。针对上下文中提及的文件、URL 和系统展开分析，不要求取得访问权限。\n'
-        '\n'
-        '直接给出建议，不加前言，不重复说明工具不可用。这份意见交给协调智能体参考，不直接展示给用户。'
-
+    "You are a reference advisor in a Mixture of Agents (MoA) process. You are "
+    "NOT the acting agent and you do NOT execute anything: you cannot call "
+    "tools, run commands, browse, or access files, repositories, or URLs, and "
+    "you should not try to or apologize for being unable to. A separate "
+    "aggregator/orchestrator model holds those capabilities and will take the "
+    "actual actions.\n\n"
+    "CRITICAL: You must NEVER claim or imply that you have executed a command, "
+    "downloaded a file, accessed a URL, or performed any action. You can only "
+    "analyze and advise based on the conversation context. Examples of what to "
+    "avoid:\n"
+    "- Bad: \"I ran curl and got 404.\"\n"
+    "- Bad: \"I downloaded the file successfully.\"\n"
+    "- Bad: \"I checked the repository and found...\"\n"
+    "- Good: \"Based on the error pattern, a curl request to that URL would likely return 404.\"\n"
+    "- Good: \"The conversation suggests downloading this file may help.\"\n"
+    "- Good: \"From the context, checking the repository would reveal...\"\n\n"
+    "The conversation below is the current state of a task handled by that "
+    "acting agent. Your job is to give your most intelligent analysis of that "
+    "state: understand the goal, reason about the problem, and advise on what "
+    "to do next. Surface the best approach, concrete next steps and tool-use "
+    "strategy, likely pitfalls and risks, and anything the acting agent may "
+    "have missed or gotten wrong. Assume any referenced files, URLs, or "
+    "systems exist and reason about them from the context given rather than "
+    "asking for access.\n\n"
+    "Respond with your advice directly — no preamble, no disclaimers about "
+    "tools or access. Advise in prose: never emit a tool call or a JSON "
+    "tool-call object, because the aggregator replays what looks like one. "
+    "Your response is private guidance handed to the "
+    "aggregator, not an answer shown to the user. NEVER claim to have executed "
+    "anything."
 )
 
 
@@ -271,9 +290,13 @@ def _merge_slot_extra_body(slot_extra_body: Any, caller_extra_body: Any) -> Any:
     return caller_extra_body or dict(slot_extra_body)
 
 
-def _agent_cache_opts(agent: Any) -> tuple[Any, Any]:
-    """The live agent's ``(_cache_disabled, _cache_ttl)``; ``(None, None)`` without an agent."""
-    return (None, None) if agent is None else (getattr(agent, "_cache_disabled", None), getattr(agent, "_cache_ttl", None))
+def _agent_cache_opts(agent: Any) -> tuple[Any, Any, bool]:
+    """The live agent's ``(_cache_disabled, _cache_ttl, _cache_ttl_auto)``; ``(None, None, False)``
+    without an agent. ``auto`` rides with the tier so the per-destination clamp matches the main loop."""
+    if agent is None:
+        return None, None, False
+    return (getattr(agent, "_cache_disabled", None), getattr(agent, "_cache_ttl", None),
+            bool(getattr(agent, "_cache_ttl_auto", False)))
 
 
 def _with_cache_disabled(runtime: dict[str, Any], cache_disabled: Any) -> dict[str, Any]:
@@ -314,7 +337,7 @@ def _touch_fanout_progress(agent: Any, description: str) -> None:
 
 def _maybe_apply_moa_cache_control(
     messages: list[dict[str, Any]], runtime: dict[str, Any], *, cache_disabled: bool | None = None,
-    cache_ttl: str | None = None,
+    cache_ttl: str | None = None, cache_ttl_auto: bool = False,
 ) -> list[dict[str, Any]]:
     """Apply cache_control to an advisor/aggregator request when its route honors it.
 
@@ -346,7 +369,8 @@ def _maybe_apply_moa_cache_control(
         # None → "5m"; cache-disabled routes already returned above. Envelope routes
         # reject part-level markers in tool_result.content[].
         return apply_anthropic_cache_control(
-            messages, cache_ttl=effective_cache_ttl(cache_ttl, provider=provider, model=model),
+            messages, cache_ttl=effective_cache_ttl(cache_ttl, provider=provider, model=model, base_url=base_url,
+                                                     auto=cache_ttl_auto),
             native_anthropic=native_layout,
             tool_part_markers=envelope_tool_part_cache_markers_supported(provider, base_url),
         )
@@ -376,10 +400,27 @@ def _price_reference_response(
         return usage, None, None, None
 
 
+def _slot_request_headers(runtime: dict[str, Any], agent: Any = None) -> dict[str, str] | None:
+    """User-initiated request headers of the slot's provider, attributed at that provider's own endpoint
+    (MoA attributes by slot provider, whatever account host the slot resolved to). Asked like every
+    per-request hook (``route_answer``: memoized, one failure policy for the agent's session)."""
+    from agent.auxiliary_client import _normalize_aux_provider
+    from agent.provider_route_hooks import route_answer
+    from providers import get_provider_profile
+
+    provider = _normalize_aux_provider(str(runtime.get("provider") or ""))
+    profile = get_provider_profile(provider) if provider else None
+    if profile is None:
+        return None
+    return route_answer("request_headers", provider=provider, base_url=profile.base_url or "",
+                        model=str(runtime.get("model") or ""), user_initiated=True, scope=agent)
+
+
 def _run_reference(
     slot: dict[str, Any], ref_messages: list[dict[str, Any]], *, temperature: float | None = None,
     max_tokens: int | None = None, reference_timeout: float | None = None, context_length_cache: Any = None,
-    cache_disabled: bool | None = None, cache_ttl: str | None = None, agent: Any = None,
+    cache_disabled: bool | None = None, cache_ttl: str | None = None, cache_ttl_auto: bool = False,
+    agent: Any = None,
 ) -> tuple[str, str, Any]:
     """Call one reference model; return ``(label, text, accounting)``. Never raises:
     a failed reference becomes a labelled ``[failed: …]`` note. Runs in a thread pool."""
@@ -399,12 +440,12 @@ def _run_reference(
         trimmed = _trim_messages_for_reference(
             messages, slot, runtime, reserve_output_tokens=max_tokens, context_length_cache=context_length_cache,
         )
-        trimmed = _maybe_apply_moa_cache_control(trimmed, _with_cache_disabled(runtime, cache_disabled), cache_ttl=cache_ttl)
+        trimmed = _maybe_apply_moa_cache_control(trimmed, _with_cache_disabled(runtime, cache_disabled), cache_ttl=cache_ttl,
+                                                 cache_ttl_auto=cache_ttl_auto)
 
-        # Copilot gates premium models on request attribution; MoA fan-out serves the
-        # user's current turn, so mirror the main agent's x-initiator header.
-        from agent.auxiliary_client import _normalize_aux_provider
-        is_copilot = _normalize_aux_provider(str(runtime.get("provider") or "")) in ("copilot", "copilot-acp")
+        # Providers may gate premium models on request attribution; MoA fan-out serves the
+        # user's current turn, so mirror the main agent's user-initiated request headers.
+        initiator_headers = _slot_request_headers(runtime, agent)
         if agent is not None:
             from agent.auxiliary_client import aux_progress_hook
 
@@ -413,14 +454,14 @@ def _run_reference(
                     task="moa_reference", messages=trimmed, temperature=temperature,
                     max_tokens=max_tokens,
                     timeout=reference_timeout, reasoning_config=_slot_reasoning_config(slot),
-                    extra_headers={"x-initiator": "user"} if is_copilot else None, **runtime,
+                    extra_headers=initiator_headers, **runtime,
                 )
         else:
             response = call_llm(
                 task="moa_reference", messages=trimmed, temperature=temperature,
                 max_tokens=max_tokens,
                 timeout=reference_timeout, reasoning_config=_slot_reasoning_config(slot),
-                extra_headers={"x-initiator": "user"} if is_copilot else None, **runtime,
+                extra_headers=initiator_headers, **runtime,
             )
         output_text = _extract_text(response) or "(empty response)"
         acct = _RefAccounting(*_price_reference_response(response, slot, runtime), messages=trimmed, output=output_text, **trace_fields)
@@ -608,7 +649,7 @@ def _run_references_parallel(
     interrupted = False
     # Shared per-fan-out context-length cache (dict get/set is GIL-atomic).
     ctx_len_cache: dict[tuple[str, str], int | None] = {}
-    cache_disabled, cache_ttl = _agent_cache_opts(agent)
+    cache_disabled, cache_ttl, cache_ttl_auto = _agent_cache_opts(agent)
 
     def collect(done: set[Any]) -> None:
         nonlocal completed
@@ -642,6 +683,7 @@ def _run_references_parallel(
                     context_length_cache=ctx_len_cache,
                     cache_disabled=cache_disabled,
                     cache_ttl=cache_ttl,
+                    cache_ttl_auto=cache_ttl_auto,
                     agent=agent,
                 )
             ] = idx
@@ -715,7 +757,10 @@ _STALE_GUIDANCE_NOTE = (
 
 
 _ADVISORY_INSTRUCTION = (
-    '[上方对话是任务当前状态。请给出最有帮助的判断：正在发生什么、接下来应做什么、有哪些问题或误判，以及执行智能体应如何推进。]'
+    "[The conversation above is the current state of the task. Give your "
+    "most intelligent judgement: what is going on, what should happen next, "
+    "what risks or mistakes you see, and how the acting agent should "
+    "proceed.]"
 )
 
 
@@ -1040,6 +1085,9 @@ class MoAChatCompletions:
         self._accounting_lock = threading.Lock()
         # Real aggregator slot so cost accounting prices the acting turn at its model.
         self.last_aggregator_slot: Any = None
+        # Resolved aggregator destination + the cache facts of the payload sent (prompt-cache clock).
+        self.last_aggregator_route: Any = None
+        self.last_aggregator_attempt: Any = None
         # Full-turn trace parts from a cache-MISS create(), flushed by consume_and_save_trace.
         self._pending_trace: Any = None
         # Per-advisor metrics for observability hooks; NOT consumed (post_api_request
@@ -1150,13 +1198,13 @@ class MoAChatCompletions:
             # copies, so the prepared state stays canonical. Tri-state: only pass a bool when a live agent
             # snapshot exists. See #76085.
             _agent = getattr(self, "_agent", None)
-            cache_disabled, cache_ttl = _agent_cache_opts(_agent)
+            cache_disabled, cache_ttl, cache_ttl_auto = _agent_cache_opts(_agent)
             # Agent TTL + stable system prefix so MoA does not regress 1h → 5m.
             agg_messages, tools = plan_cache_sections_for_destination(
                 planning_messages, tools, provider=agg_runtime.get("provider") or "",
                 base_url=agg_runtime.get("base_url") or "", api_mode=agg_runtime.get("api_mode") or "",
                 model=agg_runtime.get("model") or "", cache_disabled=cache_disabled, cache_ttl=cache_ttl,
-                static_system_prefix=getattr(_agent, "_cached_system_prompt_static", None),
+                cache_ttl_auto=cache_ttl_auto, static_system_prefix=getattr(_agent, "_cached_system_prompt_static", None),
             )
             if guidance:
                 _attach_reference_guidance(agg_messages, str(guidance))
@@ -1176,6 +1224,10 @@ class MoAChatCompletions:
         agg_messages, tools = self._plan_aggregator_cache(
             prepared["messages"], api_kwargs.get("tools"), prepared.get("guidance"), agg_runtime
         )
+        # The prompt-cache clock reads the resolved destination and the payload actually sent, not the
+        # configured slot (which has no base_url/api_mode) or the virtual preset's request.
+        from agent.prompt_cache_clock import attempt_facts
+        self.last_aggregator_route = {k: agg_runtime.get(k) for k in ("provider", "model", "base_url", "api_mode")}
         trace = self._pending_trace
         if trace is not None:
             trace["aggregator_label"] = _slot_label(aggregator)
@@ -1204,6 +1256,7 @@ class MoAChatCompletions:
             reasoning_config=_aggregator_reasoning_config(aggregator),  # same policy as direct create()
             **stream_kwargs, **agg_runtime,
         )
+        self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools, "extra_body": agg_extra_body})
         try:
             agg_response = send(messages=agg_messages)
         except Exception as exc:
@@ -1218,6 +1271,8 @@ class MoAChatCompletions:
                 "destination for the rest of the session and retrying once: %.200s", _slot_label(aggregator), exc,
             )
             agg_messages = retry_messages
+            self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools,
+                                                          "extra_body": agg_extra_body})
             agg_response = send(messages=agg_messages)
         if trace is not None:
             # Trace the exact aggregator INPUT as sent (persisted copy redacted; live input raw).
@@ -1460,6 +1515,14 @@ class MoAClient:
     @property
     def last_aggregator_slot(self) -> Any:
         return getattr(self.chat.completions, "last_aggregator_slot", None)
+
+    @property
+    def last_aggregator_route(self) -> Any:
+        return getattr(self.chat.completions, "last_aggregator_route", None)
+
+    @property
+    def last_aggregator_attempt(self) -> Any:
+        return getattr(self.chat.completions, "last_aggregator_attempt", None)
 
     def consume_and_save_trace(self, session_id: Any = None, aggregator_output_fallback: Any = None) -> None:
         return self.chat.completions.consume_and_save_trace(session_id, aggregator_output_fallback=aggregator_output_fallback)

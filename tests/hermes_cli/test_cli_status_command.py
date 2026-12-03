@@ -32,18 +32,11 @@ def _make_cli():
 
 
 
-def test_process_command_egress_prints_proxy_status(monkeypatch):
+def test_process_command_egress_is_unregistered():
     cli_obj = _make_cli()
-    monkeypatch.setattr(
-        "hermes_cli.proxy_cli.format_status_text",
-        lambda: "Egress proxy status\nEnabled: no",
-    )
-
-    assert cli_obj.process_command("/egress") is True
-
-    cli_obj.console.print.assert_called()
-    printed = "\n".join(str(call.args[0]) for call in cli_obj.console.print.call_args_list)
-    assert "Egress proxy status" in printed
+    with patch.object(cli_obj, "_process_unregistered_slash", return_value=True) as unknown:
+        assert cli_obj.process_command("/egress", redispatch=True) is True
+    unknown.assert_called_once_with("/egress", "/egress")
 
 
 

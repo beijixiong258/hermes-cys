@@ -129,8 +129,7 @@ def _post_setup_python(spec: dict) -> None:
 
 
 def _post_setup_xai_grok() -> None:
-    """Shared xAI credential bootstrap for any picker row that talks to xAI (TTS, STT, Video Gen, x_search
-    …). Accepts a SuperGrok-tier OAuth token (preferred — billed to the existing subscription) or a raw
+    """Shared xAI credential bootstrap for any picker row that talks to xAI (TTS, STT and image generation). Accepts a SuperGrok-tier OAuth token (preferred — billed to the existing subscription) or a raw
     XAI_API_KEY; the rows declare empty env_vars so the auth UX lives here."""
     try:
         from hermes_cli.auth import get_xai_oauth_auth_status
@@ -260,13 +259,13 @@ def valid_post_setup_keys() -> set[str]:
     validate against, so a caller cannot drive ``_run_post_setup`` with an arbitrary key."""
     from hermes_cli.tools_config import (
         TOOL_CATEGORIES, _plugin_browser_providers, _plugin_image_gen_providers,
-        _plugin_video_gen_providers, _plugin_web_search_providers)
+        _plugin_web_search_providers)
 
     keys: set[str] = set()
     for cat in TOOL_CATEGORIES.values():
         keys.update(ps for prov in cat.get("providers", []) if (ps := prov.get("post_setup")))
     for builder in (_plugin_web_search_providers, _plugin_image_gen_providers,
-                    _plugin_video_gen_providers, _plugin_browser_providers):
+                    _plugin_browser_providers):
         try:
             keys.update(ps for prov in builder() if (ps := prov.get("post_setup")))
         except Exception:  # pragma: no cover — defensive; plugins optional

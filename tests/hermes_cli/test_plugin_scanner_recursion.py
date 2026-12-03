@@ -255,14 +255,14 @@ class TestBackendGate:
 
 
 class TestBundledBackendAutoLoad:
-    def test_supported_bundled_backend_autoloads_without_restoring_image_generation(self, tmp_path, monkeypatch):
-        """Allowed bundled backends still default on; removed generation providers do not."""
+    def test_bundled_image_gen_openai_autoloads(self, tmp_path, monkeypatch):
+        """The bundled ``plugins/image_gen/openai/`` plugin loads without
+        any opt-in — it's ``kind: backend`` and shipped in-repo."""
         mgr = PluginManager()
         mgr.discover_and_load()
 
-        assert not any(key.startswith("image_gen/") for key in mgr._plugins)
-        assert "web/firecrawl" in mgr._plugins
-        loaded = mgr._plugins["web/firecrawl"]
+        assert "image_gen/openai" in mgr._plugins
+        loaded = mgr._plugins["image_gen/openai"]
         assert loaded.manifest.source == "bundled"
         assert loaded.manifest.kind == "backend"
         assert loaded.enabled is True, f"error: {loaded.error}"

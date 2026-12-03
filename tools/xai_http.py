@@ -93,7 +93,7 @@ def _coerce_expires_after(value: Any) -> Optional[int]:
 
 
 def read_xai_imagine_storage_config(section_name: str) -> dict[str, Any]:
-    """Read ``<section_name>.xai.storage`` (``image_gen``/``video_gen``) -> {enabled, public_url, expires_after}.
+    """Read ``<section_name>.xai.storage`` (``image_gen``) -> {enabled, public_url, expires_after}.
     On by default so xAI returns permanent public URLs, not short-lived CDN ones; null TTL = permanent."""
     try:
         from hermes_cli.config import load_config

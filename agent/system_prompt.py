@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.delegation_context import owned_kanban_task
+from agent.prompt_cache_scope import conversation_id
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE,
@@ -69,7 +70,9 @@ def _resolve_platform_hint(agent: Any, platform_key: str, default_hint: str) -> 
 
 
 _TUI_EMBEDDED_PANE_CLARIFIER = (
-    ' 你位于图形聊天旁的嵌入式终端面板。用户可用 Shift 拖选输出，按 Ctrl+L 发送到聊天输入框。'
+    " You're in its embedded terminal pane, beside the GUI chat — the user can "
+    "select your output (Option-drag on macOS, Shift-drag elsewhere) and press "
+    "Cmd/Ctrl+L to send it to the chat composer."
 )
 
 
@@ -88,7 +91,12 @@ def _plugin_session_info(agent: Any) -> dict[str, str]:
     except Exception:
         cwd = ""
     info = {k: str(getattr(agent, k, None) or "") for k in ("session_id", "model", "provider", "platform")}
-    info.update(profile_name=_active_profile_name(agent, _ambient_plugin_profile_name), cwd=cwd)
+    info.update(profile_name=_active_profile_name(agent, _ambient_plugin_profile_name), cwd=cwd,
+                conversation_id=conversation_id(agent))
+    # The creating client's self-declared label ("" when none): plugin data only, never prompt text.
+    from hermes_cli.plugin_session import session_client
+    client = session_client() or {}
+    info.update(client=client.get("name", ""), client_version=client.get("version", ""))
     return info
 
 
@@ -206,7 +214,12 @@ def _session_start_like(agent: Any, now: Any) -> Any:
     session_id = getattr(agent, "session_id", None)
     db = getattr(agent, "_session_db", None)
     try:
-        root_id = db.get_conversation_root(session_id) if db is not None and isinstance(session_id, str) and session_id else None
+        root_id = None
+        if db is not None and isinstance(session_id, str) and session_id:
+            from agent.agent_init_session import agent_interface
+            store = agent_interface(agent)
+            root_id = (store.lineage.conversation_root(session_id) if store is not None
+                       else db.get_conversation_root(session_id))
     except Exception:
         root_id = None
     for candidate in (root_id, session_id):
@@ -224,17 +237,17 @@ def _agent_home(agent: Any) -> Optional[Path]:
     """The agent's OWN profile home, or None to use ambient resolution.
     A bound HERMES_HOME ContextVar override wins (the gateway multiplexes
     profiles over one shared session DB and binds the home per turn); else the
-    parent of ``_session_db.db_path`` — ground truth on threads that lost the
+    profile home of the agent's store — ground truth on threads that lost the
     ContextVar, where ambient resolution would leak the launch profile.
 
     1. Surfaces that multiplex several profiles over ONE shared session DB (the messaging gateway:
     ``gateway/run.py`` hands every agent the launch-home ``state.db`` and binds the profile home per turn
     via ``_profile_runtime_scope`` + ``copy_context``) would otherwise have the db-derived launch home STOMP
     the correctly-bound profile — inverting the leak this helper exists to fix (found by @kshitijk4poor's
-    post-merge probe on #86313). 2. Fallback: the home containing the agent's ``_session_db.db_path``
-    (``<home>/state.db``) — ground truth on threads that lost the ContextVar (ContextVars don't propagate
-    into ``threading.Thread``), where the unbound build previously fell back to the launch home and leaked
-    the default profile's skills/identity into a bot prompt.
+    post-merge probe on #86313). 2. Fallback: the profile home of the agent's storage handle, else the home
+    containing its ``_session_db.db_path`` (``<home>/state.db``) — ground truth on threads that lost the
+    ContextVar (ContextVars don't propagate into ``threading.Thread``), where the unbound build previously fell
+    back to the launch home and leaked the default profile's skills/identity into a bot prompt.
     """
     try:
         from hermes_constants import get_hermes_home_override
@@ -244,6 +257,10 @@ def _agent_home(agent: Any) -> Optional[Path]:
     except Exception:
         pass
     try:
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(agent)
+        if store is not None:
+            return store.scope.profile_dir
         db_path = getattr(getattr(agent, "_session_db", None), "db_path", None)
         return Path(db_path).parent if db_path else None
     except Exception:
@@ -348,9 +365,13 @@ def _bot_mode_parts(agent: Any) -> list[str]:
         from tools.bot_mode_probe import BOT_CHAT_TITLE, epoch_line, get_bot_mode_protocol_section
         _title = str(getattr(agent, "_session_title_hint", "") or "").strip()
         if not _title:
+            from agent.agent_init_session import agent_interface
             _sdb = getattr(agent, "_session_db", None)
             _sid = getattr(agent, "session_id", None)
-            _title = str((_sdb.get_session_title(_sid) if (_sdb and _sid) else None) or "").strip()
+            if _sdb and _sid:
+                _store = agent_interface(agent)
+                _title = str((_store.sessions.get_title(_sid) if _store is not None
+                              else _sdb.get_session_title(_sid)) or "").strip()
         _bot_section = get_bot_mode_protocol_section(_agent_home(agent)) if _title == BOT_CHAT_TITLE else None
         if _bot_section:
             parts.append(_bot_section)
@@ -369,22 +390,48 @@ def _ambient_file_safety_profile_name() -> str:
 
 
 def _active_profile_line(agent: Any) -> str:
-    """Use the agent's own home so profile descriptions follow session scope."""
-    home = _agent_home(agent)
-    profile = _active_profile_name(agent, _ambient_file_safety_profile_name)
-    if profile == "default":
-        root = str(get_default_hermes_root() if home is not None else get_hermes_home())
-        return (f"当前 Hermes 配置档案：default。其他配置档案位于 {root}/profiles/<name>/。"
-                "每个配置档案的 skills/、plugins/、cron/、memories/ 独立对应各自会话；按用户指定的配置档案处理。")
-    profile_home = str(home) if home is not None else str(get_hermes_home())
-    root = get_default_hermes_root()
-    return (f"当前 Hermes 配置档案：{profile}，本会话读写 {profile_home}/。"
-            f"默认配置档案的数据位于 {root}/skills/、{root}/plugins/、{root}/cron/、{root}/memories/，"
-            "对应其他会话；按用户指定的配置档案处理。")
+    """Name the running profile so the agent doesn't conflate ``~/.hermes/skills``
+    (default) with ``~/.hermes/profiles/<active>/skills``.  Resolved from the
+    agent's OWN home first (a build thread that lost the ContextVar would
+    otherwise print "default" for a bot profile)."""
+    _agent_home_path = _agent_home(agent)
+    active_profile = _active_profile_name(agent, _ambient_file_safety_profile_name)
+    if active_profile == "default":
+        # With an explicit agent home, the default profile's data lives at the
+        # ROOT (get_hermes_home() on a bound profile session is the PROFILE dir).
+        # Without one, keep the ambient (patchable) resolution byte-identical.
+        _root_str = str(get_default_hermes_root() if _agent_home_path is not None else get_hermes_home())
+        return (
+            "Active Hermes profile: default. Other profiles (if any) live "
+            "under " + _root_str + "/profiles/<name>/. Each profile has its own "
+            "skills/, plugins/, cron/, and memories/ that affect a different "
+            "session than this one. Do not modify another profile's "
+            "skills/plugins/cron/memories unless the user explicitly directs "
+            "you to."
+        )
+    # A non-default name is only returned when the resolved home is ALREADY
+    # <root>/profiles/<name>, so the profile home is the session home itself.
+    profile_home = str(_agent_home_path) if _agent_home_path is not None else str(get_hermes_home())
+    # A non-default name is only ever returned when the resolved home is ALREADY <root>/profiles/<name> —
+    # that is exactly how both _profile_name_for_home() and _resolve_active_profile_name() derive it. So the
+    # profile home is the session home itself; appending /profiles/<name> again doubled it (#72894). The
+    # default profile's data sits at the ROOT (get_default_hermes_root()), which in ambient profile mode is
+    # NOT get_hermes_home().
+    default_root = get_default_hermes_root()
+    return (
+        f"Active Hermes profile: {active_profile}. This session reads "
+        f"and writes {profile_home}/. The default "
+        f"profile's data lives at {default_root}/skills/, {default_root}/plugins/, "
+        f"{default_root}/cron/, {default_root}/memories/ — those belong to a "
+        f"different session run from a different shell. Do NOT modify "
+        f"another profile's skills/plugins/cron/memories unless the user "
+        f"explicitly directs you to."
+    )
 
 
-def _default_platform_hint(platform_key: str) -> str:
-    """Built-in hint, else the plugin adapter's ``platform_hint``, else ``""``."""
+def _default_platform_hint(platform_key: str, tool_names: Any = ()) -> str:
+    """Built-in hint, else the plugin adapter's ``platform_hint`` plus its ``platform_hint_tool_notes`` for
+    tools in *tool_names* (the session's toolset), else ``""``."""
     hint = PLATFORM_HINTS.get(platform_key, "")
     if not hint and platform_key:
         try:
@@ -397,6 +444,10 @@ def _default_platform_hint(platform_key: str) -> str:
                 discover_plugins()
                 _entry = platform_registry.get(platform_key)
             hint = (_entry and _entry.platform_hint) or ""
+            _notes = [note for tool, note in ((_entry and _entry.platform_hint_tool_notes) or {}).items()
+                      if tool in (tool_names or ())]
+            if hint and _notes:
+                hint = " ".join([hint.rstrip(), *_notes])
         except Exception:
             pass
     if platform_key == "telegram" and hint and _telegram_rich_messages_enabled():
@@ -417,7 +468,8 @@ def _cron_delivery_hint(agent: Any) -> str:
     deliver_key = get_session_env("HERMES_CRON_AUTO_DELIVER_PLATFORM", "").lower().strip()
     if not deliver_key or deliver_key == "cron":
         return ""
-    hint = _resolve_platform_hint(agent, deliver_key, _default_platform_hint(deliver_key))
+    hint = _resolve_platform_hint(
+        agent, deliver_key, _default_platform_hint(deliver_key, getattr(agent, "valid_tool_names", ())))
     return f"Delivery destination ({deliver_key}): {hint}" if hint else ""
 
 
@@ -425,7 +477,8 @@ def platform_hint(agent: Any) -> str:
     """Built-in/plugin platform hint + Telegram rich-messages opt-in + config
     override + desktop TUI clarifier; cron agents also carry their delivery channel's hint."""
     platform_key = (agent.platform or "").lower().strip()
-    _effective_hint = _resolve_platform_hint(agent, platform_key, _default_platform_hint(platform_key))
+    _effective_hint = _resolve_platform_hint(
+        agent, platform_key, _default_platform_hint(platform_key, getattr(agent, "valid_tool_names", ())))
     if platform_key == "tui" and _effective_hint:
         _effective_hint = _tui_embedded_pane_clarifier(_effective_hint)
     if platform_key == "cron":
@@ -474,7 +527,7 @@ def _timestamp_line(agent: Any) -> str:
     _bits = _zone_bits(now, _hermes_tz())
     _zone_suffix = f" ({', '.join(_bits)})" if _bits else ""
     _start = _session_start_like(agent, now)
-    timestamp_line = f"Conversation started: {safe_strftime(_start, '%Y年%m月%d日')}{_zone_suffix}"
+    timestamp_line = f"Conversation started: {safe_strftime(_start, '%A, %B %d, %Y')}{_zone_suffix}"
     # Second line (maintainer design, salvaging #96224's anchor): long-lived sessions — Bot Mode
     # forever-chats, messenger channels people never close — span many days and many compactions. A lone
     # birth date leads the model to believe it is still living in that old day. The prompt is rebuilt at
@@ -483,10 +536,10 @@ def _timestamp_line(agent: Any) -> str:
     # line costs no extra cache churn. Same-day sessions skip the second line entirely — nothing to correct,
     # and the single-line shape stays byte-identical for the day (prefix-cache safe).
     if now.strftime("%Y%m%d") != _start.strftime("%Y%m%d"):
-        timestamp_line += (f'''
-最近一次上下文重建时的日期：{safe_strftime(now, '%Y年%m月%d日')}。判断今天是哪一天以此为准，不以会话开始日期为准；准确时间通过工具查询。''')
+        timestamp_line += (f"\nToday's date (as of the last context rebuild): {safe_strftime(now, '%A, %B %d, %Y')} "
+                           "— trust this over the start date for what day it is now; query tools for exact time.")
     if getattr(agent, "_bot_chat_timeless_prompt", False):
-        timestamp_line = f'''时区：{', '.join(_bits)}''' if _bits else ""
+        timestamp_line = f"Timezone: {', '.join(_bits)}" if _bits else ""
     trailer = (("Session ID", agent.session_id if agent.pass_session_id else None), ("Model", agent.model),
                ("Provider", agent.provider), ("Platform", agent.platform))
     return timestamp_line + "".join(f"\n{label}: {value}" for label, value in trailer if value)
@@ -542,8 +595,10 @@ def _guidance_parts(agent: Any) -> list[str]:
     parts.append(_tool_guidance_block(agent))  # None/empty entries are dropped by _join_tier
     if not agent.valid_tool_names:
         return parts
-    # Steering only lands inside tool results, so only reachable with tools.
-    parts.append(STEER_CHANNEL_NOTE)
+    # Steering only lands inside tool results, so only reachable with tools; a one-shot has nobody to steer it.
+    from agent.oneshot_footprint import agent_is_oneshot
+    if not agent_is_oneshot(agent):
+        parts.append(STEER_CHANNEL_NOTE)
     # agent.tool_use_enforcement / agent.execution_guidance: "auto" (default)
     # matches the hardcoded model lists; true/false force; a list gives custom
     # model-name substrings.  Execution guidance is an independent gate so
@@ -565,7 +620,10 @@ def _alibaba_identity_part(agent: Any) -> list[str]:
         return []
     _model_short = agent.model.rsplit("/", 1)[-1]
     return [
-        f'''当前模型名为 {_model_short}，完整模型 ID 为 {agent.model}。用户询问模型身份时，以此信息回答，不使用 API 返回的其他模型名。'''
+        f"You are powered by the model named {_model_short}. "
+        f"The exact model ID is {agent.model}. "
+        f"When asked what model you are, always answer based on this information, "
+        f"not on any model name returned by the API."
     ]
 
 
@@ -606,7 +664,13 @@ def _session_prompt(agent: Any) -> Optional[str]:
     if db is None or not isinstance(session_id, str) or not session_id:
         return None
     try:
-        row = db.get_session(session_id)
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(agent)
+        if store is not None:
+            record = store.sessions.get(session_id)
+            row = {"system_prompt": record.system_prompt} if record is not None else None
+        else:
+            row = db.get_session(session_id)
     except Exception:
         logger.debug("workspace snapshot: session row read failed (session=%s)", session_id, exc_info=True)
         return None

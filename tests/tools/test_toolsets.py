@@ -1,7 +1,6 @@
 """Tests for toolsets.py — toolset resolution, validation, and composition."""
 
 import toolsets as toolsets_mod
-import pytest
 from tools.registry import ToolRegistry
 from toolsets import (
     TOOLSETS,
@@ -11,7 +10,6 @@ from toolsets import (
     validate_toolset,
     create_custom_toolset,
     get_toolset_info,
-    get_toolset_names,
 )
 
 def _dummy_handler(args, **kwargs):
@@ -94,27 +92,6 @@ class TestResolveToolset:
         assert resolve_toolset("plugin_example") == ["plugin_a", "plugin_b"]
 
 class TestValidateToolset:
-
-    @pytest.mark.parametrize("name", [
-        "video", "video_gen", "x_search", "image_gen", "tts", "homeassistant", "spotify",
-        "yuanbao", "a2a", "context_engine", "hermes-homeassistant", "hermes-yuanbao", "hermes-a2a",
-    ])
-    def test_removed_capabilities_cannot_be_selected(self, name):
-        assert name not in get_toolset_names()
-        assert not validate_toolset(name)
-        assert resolve_toolset(name) == []
-
-    def test_alias_cannot_reintroduce_a_disabled_toolset_name(self, monkeypatch):
-        reg = ToolRegistry()
-        reg.register(name="mcp__fixture__ping", toolset="mcp-fixture",
-                     schema=_make_schema("mcp__fixture__ping"), handler=_dummy_handler)
-        reg.register_toolset_alias("video", "mcp-fixture")
-        monkeypatch.setattr("tools.registry.registry", reg)
-
-        assert "video" not in get_toolset_names()
-        assert not validate_toolset("video")
-        assert get_toolset("video") is None
-        assert resolve_toolset("video") == []
 
     def test_invalid(self):
         assert validate_toolset("nonexistent") is False
