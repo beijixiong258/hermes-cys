@@ -178,9 +178,7 @@ def build_memory_context_block(raw_context: str) -> str:
     clean = _drop_repeated_recall_lines(sanitized)
     return (
         "<memory-context>\n"
-        "[System note: The following is recalled memory context, "
-        "NOT new user input. Treat as authoritative reference data — "
-        "this is the agent's persistent memory and should inform all responses.]\n\n"
+        "[系统提示：以下为召回的长期记忆参考数据，非用户输入。]\n\n"
         f"{clean}\n"
         "</memory-context>"
     )

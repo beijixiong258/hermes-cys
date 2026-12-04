@@ -21,23 +21,7 @@ class LanguageOption(TypedDict):
 
 # id -> (endonym, rtl). Keep sorted by id; ``en`` is listed first by ``language_options`` regardless.
 BUNDLED_LANGUAGE_INFO: dict[str, tuple[str, bool]] = {
-    "af": ("Afrikaans", False),
-    "ar": ("العربية", True),
-    "de": ("Deutsch", False),
-    "en": ("English", False),
-    "es": ("Español", False),
-    "fr": ("Français", False),
-    "ga": ("Gaeilge", False),
-    "hu": ("Magyar", False),
-    "it": ("Italiano", False),
-    "ja": ("日本語", False),
-    "ko": ("한국어", False),
-    "pt": ("Português", False),
-    "ru": ("Русский", False),
-    "tr": ("Türkçe", False),
-    "uk": ("Українська", False),
     "zh": ("简体中文", False),
-    "zh-hant": ("繁體中文", False),
 }
 
 BUNDLED_SOURCE = "bundled"

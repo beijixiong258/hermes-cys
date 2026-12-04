@@ -128,7 +128,8 @@
   "vault.onepassword.binary_path",
   "voice.gpt_live.model",
   "voice.thinking_sound",
-  "wake_word.sherpa.model_dir"
+  "wake_word.sherpa.model_dir",
+  "x_search.reasoning_effort"
  ],
  "slash_commands": []
 }

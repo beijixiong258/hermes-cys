@@ -420,9 +420,10 @@ interface ModelCatalogPickerProps {
 
 /**
  * Backend model catalog — the GUI counterpart of the model picker `hermes
- * tools` runs after you choose an image generation backend (e.g. FAL's
+ * tools` runs after you choose an image/video generation backend (e.g. FAL's
  * multi-model catalog). Renders speed / strengths / price per model as a
- * radio-card list and persists the choice to `image_gen.model`.
+ * radio-card list and persists the choice to `image_gen.model` /
+ * `video_gen.model`.
  */
 function ModelCatalogPicker({ toolset, providerName, isActiveBackend, profile }: ModelCatalogPickerProps) {
   const { t } = useI18n()

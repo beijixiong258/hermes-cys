@@ -156,7 +156,7 @@ def _provider_is_nous(config: dict[str, object]) -> bool:
 
 def _toolset_enabled(config: dict[str, object], toolset_key: str) -> bool:
     """True when some platform's configured toolsets cover every tool of ``toolset_key``."""
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     platform_toolsets = config.get("platform_toolsets")
     if not isinstance(platform_toolsets, dict) or not platform_toolsets:
@@ -228,7 +228,7 @@ def _local_stt_backend_available() -> bool:
     if get_env_value("HERMES_LOCAL_STT_COMMAND"):
         return True
     try:
-        from tools.transcription_tools import _HAS_FASTER_WHISPER
+        from speech.transcription.transcriber import _HAS_FASTER_WHISPER
 
         return bool(_HAS_FASTER_WHISPER)
     except Exception:
@@ -293,6 +293,7 @@ def managed_image_partner(config: dict[str, object]) -> Optional[str]:
 
 
 def _fal_feature(key: str, tool_enabled: bool, direct: bool, managed: bool, selected: Optional[str]) -> NousFeatureState:
+    # image_gen / video_gen: same FAL_KEY, independently gated managed availability.
     fal_managed = tool_enabled and managed and not direct
     if selected not in (None, "nous") or (selected is None and direct):
         label = "FAL"
@@ -493,12 +494,14 @@ def apply_nous_managed_defaults(config: dict[str, object], *, enabled_toolsets: 
             continue
         _select_nous(config, key)
         changed.add(key)
-    if "image_gen" in selected_toolsets and not fal_key_is_configured():
-        model = None
-        if not features.image_gen.explicit_configured:
-            model = _krea_image_default(config, account_info)
-        _select_nous(config, "image_gen", model=model)
-        changed.add("image_gen")
+    # Video gen is not funded by the free tool pool: only wire managed video for entitled (paid) users.
+    for key, category in (("image_gen", None),):
+        if key in selected_toolsets and not fal_key_is_configured() and (category is None or account_info.tool_gateway_entitled_for(category)):
+            model = None
+            if key == "image_gen" and not features.features[key].explicit_configured:
+                model = _krea_image_default(config, account_info)
+            _select_nous(config, key, model=model)
+            changed.add(key)
     return changed
 
 

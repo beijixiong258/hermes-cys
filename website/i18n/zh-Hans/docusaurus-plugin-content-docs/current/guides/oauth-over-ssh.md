@@ -92,4 +92,5 @@ ssh -N -L 43827:127.0.0.1:43827 -J jump-user@jump-host user@final-host
 ## 另请参阅
 
 - [xAI Grok OAuth](./xai-grok-oauth.md)——设备代码；无需 SSH 隧道
+- [Spotify（SSH 上运行）](../user-guide/features/spotify.md#running-over-ssh--in-a-headless-environment)
 - [原生 MCP 客户端（OAuth 部分）](../user-guide/features/mcp.md#oauth-authenticated-http-servers)

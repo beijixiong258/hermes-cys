@@ -1,16 +1,9 @@
-import { instagram } from './instagram'
-import { maps } from './maps'
-import { pinterest } from './pinterest'
-import { tiktok } from './tiktok'
-import { twitter } from './twitter'
 import type { EmbedDescriptor, EmbedMatcher } from './types'
-import { vimeo } from './vimeo'
-import { youtube } from './youtube'
 
 export type { EmbedDescriptor, EmbedProvider, EmbedRenderer, FrameEmbed, TweetEmbed } from './types'
 
-// All provider hosts are disjoint, so order is irrelevant — first match wins.
-const MATCHERS: EmbedMatcher[] = [youtube, vimeo, instagram, pinterest, tiktok, twitter, maps]
+// All overseas social/entertainment embed providers removed; links stay plain.
+const MATCHERS: EmbedMatcher[] = []
 
 function parseUrl(raw: string): URL | null {
   try {

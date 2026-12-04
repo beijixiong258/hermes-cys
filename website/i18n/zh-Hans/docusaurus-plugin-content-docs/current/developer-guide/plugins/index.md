@@ -19,6 +19,7 @@ Hermes 有多种不同的可插拔接口——有些使用 Python `register_*` A
 | **记忆后端**（Honcho/Mem0/Supermemory 等） | [记忆提供商插件](../memory-provider-plugin.md) |
 | **上下文压缩引擎** | [上下文引擎插件](../context-engine-plugin.md) |
 | **图像生成后端** | [图像生成提供商插件](../image-gen-provider-plugin.md) |
+| **视频生成后端** | [视频生成提供商插件](../video-gen-provider-plugin.md) |
 | **网页搜索/提取后端** | [网页搜索提供商插件](../web-search-provider-plugin.md) |
 | **云浏览器后端**（Browserbase 类 CDP 会话提供商） | [浏览器提供商插件](../browser-provider-plugin.md) |
 | **密钥管理器后端**（保险库 / 密码管理器 / 系统钥匙串） | [密钥源插件](../secret-source-plugin.md) |

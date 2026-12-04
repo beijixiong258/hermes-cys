@@ -16,7 +16,7 @@ from hermes_cli.config import (
 from hermes_cli.nous_account import format_nous_portal_entitlement_message
 from hermes_cli.nous_subscription import MANAGED_FEATURE_COVERAGE_CATEGORY, NousSubscriptionFeatures
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, fal_key_is_configured
-from tools.transcription_common import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
+from speech.transcription.settings import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
 from utils import base_url_hostname, is_truthy_value
 
 logger = logging.getLogger("hermes_cli.tools_config")
@@ -148,12 +148,18 @@ def _visible_providers(
 
     if features is None:
         features = get_nous_subscription_features(config, force_fresh=force_fresh)
+    acct = features.account_info
+    # Pool-only users (free tool pool, no paid access) get image gen but NOT video gen — the pool doesn't
+    # fund `fal-video`, so hide the managed video row rather than advertise a denial.
+    pool_only = bool(acct and acct.logged_in and acct.paid_service_access is not True and acct.tool_gateway_entitled)
     visible = []
     for provider in cat.get("providers", []):
         managed = provider.get("managed_nous_feature")
         # Managed rows stay visible regardless of auth (selecting one drives an inline Portal login); a
         # `requires_nous_auth` row without a managed feature hides until logged in.
         if provider.get("requires_nous_auth") and not managed and not features.nous_auth_present:
+            continue
+        if pool_only and managed == "video_gen" and not (acct and acct.tool_gateway_entitled_for("fal-video")):
             continue
         visible.append(provider)
 
@@ -466,11 +472,14 @@ def _is_provider_active(provider: dict, config: dict, *, force_fresh: bool = Fal
     managed_feature = provider.get("managed_nous_feature")
     # Managed entries fall through to the managed branch, which also checks use_gateway — otherwise a
     # managed FAL pick and a direct-key FAL pick would both report active.
-    plugin_name = provider.get("image_gen_plugin_name")
-    if plugin_name and not managed_feature:
-        gen_cfg = config.get("image_gen", {})
-        return (isinstance(gen_cfg, dict) and gen_cfg.get("provider") == plugin_name
-                and not is_truthy_value(gen_cfg.get("use_gateway"), default=False))
+    for section in ("image_gen",):
+        plugin_name = provider.get(f"{section}_plugin_name")
+        if plugin_name and not managed_feature:
+            gen_cfg = config.get(section, {})
+            if not (isinstance(gen_cfg, dict) and gen_cfg.get("provider") == plugin_name):
+                return False
+            # A direct-key image gen entry is only active when the managed route is OFF.
+            return not is_truthy_value(gen_cfg.get("use_gateway"), default=False)
 
     if managed_feature:
         return _managed_provider_active(provider, config, managed_feature, force_fresh)
@@ -540,7 +549,7 @@ _plugin_image_gen_catalog = partial(_plugin_model_catalog, "agent.image_gen_regi
 def _pick_model_from_catalog(
     catalog: dict, default_model, cfg_key: str, display: str, config: dict, *, row_indent: str = "",
 ) -> None:
-    """Column-aligned model picker shared by the FAL, plugin image generation flows.
+    """Column-aligned model picker shared by the FAL, plugin image gen and video gen flows.
     Writes the choice to ``config[cfg_key]["model"]``. The current model is listed first so the cursor
     lands on it; a saved model belonging to another provider (shared config key) or a drifted catalog
     default never indexes the catalog. Safe when stdin is not a TTY — curses_radiolist keeps the current
@@ -591,7 +600,7 @@ def _configure_imagegen_model(backend_name: str, config: dict) -> None:
 
 
 def _configure_gen_model_for_plugin(section: str, plugin_name: str, config: dict) -> None:
-    """Prompt for a model from a plugin-registered image generation catalog."""
+    """Prompt for a model from a plugin-registered image gen catalog."""
     catalog, default_model = _plugin_image_gen_catalog(plugin_name)
     _pick_model_from_catalog(catalog, default_model, section, plugin_name, config)
 
@@ -633,7 +642,7 @@ def _select_into(config: dict, section: str, key: str, vendor, managed) -> dict:
 
 
 def _select_plugin_gen_provider(section: str, plugin_name: str, config: dict, *, use_gateway: bool = False) -> None:
-    """Persist a plugin-backed image generation provider selection (``nous`` for a Nous-managed pick, else the
+    """Persist a plugin-backed image/video gen provider selection (``nous`` for a Nous-managed pick, else the
     plugin name) and run its model picker."""
     cfg = _select_into(config, section, "provider", plugin_name, use_gateway)
     _print_success(f"  {section}.provider set to: {cfg['provider']}")
@@ -711,7 +720,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
         config.setdefault("computer_use", {})["backend"] = provider["computer_use_backend"]
 
     if managed_feature and managed_feature not in {"web", "tts", "stt", "browser"}:
-        # Managed rows without a marker above (image_gen "Nous Subscription" rows carry only
+        # Managed rows without a marker above (image_gen/video_gen "Nous Subscription" rows carry only
         # managed_nous_feature) still persist the "nous" selection.
         section = config.setdefault(managed_feature, {})
         if isinstance(section, dict):
@@ -747,7 +756,7 @@ def apply_provider_selection(ts_key: str, provider_name: str, config: dict) -> N
     managed_feature = provider.get("managed_nous_feature")
     _write_provider_config(provider, config, managed_feature=managed_feature)
 
-    # Plugin image generation backends record the provider name in their own section (model choice is a separate
+    # Plugin image/video gen backends record the provider name in their own section (model choice is a separate
     # GUI flow); managed picks store "nous". The in-tree FAL BYOK row always persists an explicit
     # ``image_gen.provider: fal`` so a deliberate pick is distinguishable from a never-configured install.
     selections = [
@@ -788,11 +797,12 @@ def _nous_provider_gate(provider: dict, config: dict, managed_feature, *, force_
 
 
 def _finish_provider_selection(provider: dict, config: dict, managed_feature) -> None:
-    """Model pickers that follow a provider pick: plugin image generation, in-tree FAL, STT."""
-    plugin_name = provider.get("image_gen_plugin_name")
-    if plugin_name:
-        _select_plugin_image_gen_provider(plugin_name, config, use_gateway=bool(managed_feature))
-        return
+    """Model pickers that follow a provider pick: plugin image/video gen, in-tree FAL, STT."""
+    for section in ("image_gen",):
+        plugin_name = provider.get(f"{section}_plugin_name")
+        if plugin_name:
+            _select_plugin_gen_provider(section, plugin_name, config, use_gateway=bool(managed_feature))
+            return
     backend = provider.get("imagegen_backend")
     if backend:
         _configure_imagegen_model(backend, config)

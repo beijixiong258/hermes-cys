@@ -167,5 +167,6 @@ The tokens are written under the Linux user that ran `hermes auth add ...`. If y
 ## See Also
 
 - [xAI Grok OAuth](./xai-grok-oauth.md) — device code; no SSH tunnel
+- [Spotify (`Running over SSH`)](../user-guide/features/spotify.md#running-over-ssh--in-a-headless-environment)
 - [Native MCP client (OAuth section)](../user-guide/features/mcp.md#oauth-authenticated-http-servers)
 - [SSH `-J` / ProxyJump (man page)](https://man.openbsd.org/ssh#J)

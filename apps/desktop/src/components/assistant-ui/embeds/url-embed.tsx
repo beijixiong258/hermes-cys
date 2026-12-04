@@ -13,8 +13,6 @@ import type { EmbedDescriptor } from './providers/types'
 import { RichBoundary } from './rich-boundary'
 
 const FrameEmbedRenderer = lazy(() => import('./frame-embed'))
-const SocialEmbedRenderer = lazy(() => import('./social-embed'))
-const YouTubeEmbedRenderer = lazy(() => import('./youtube-embed'))
 
 function intrinsicHeight(descriptor: EmbedDescriptor): number {
   if (descriptor.aspectRatio) {
@@ -25,15 +23,8 @@ function intrinsicHeight(descriptor: EmbedDescriptor): number {
 }
 
 function LazyRenderer({ descriptor }: { descriptor: EmbedDescriptor }) {
-  // X and Instagram get a sandboxed iframe that sizes itself from the embed
-  // page's height messages. The tweet check also narrows the union to
-  // FrameEmbed for the iframe renderers below.
-  if (descriptor.renderer === 'tweet' || descriptor.provider === 'instagram') {
-    return <SocialEmbedRenderer descriptor={descriptor} key={descriptor.id} />
-  }
-
-  if (descriptor.provider === 'youtube') {
-    return <YouTubeEmbedRenderer descriptor={descriptor} />
+  if (descriptor.renderer === 'tweet') {
+    return <PrettyLink className="wrap-anywhere" fallbackLabel={descriptor.sourceUrl} href={descriptor.sourceUrl} />
   }
 
   return <FrameEmbedRenderer descriptor={descriptor} />
